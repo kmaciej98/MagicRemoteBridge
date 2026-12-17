@@ -1,0 +1,20 @@
+{
+  "name": "magicremotebridge-tv",
+  "private": true,
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "author": "kmaciej98",
+  "type": "module",
+  "scripts": {
+    "build": "npm run check && node scripts/build.mjs",
+    "check": "tsc -p src/app && tsc -p src/service && tsc -p test",
+    "test": "node --test \"test/*.test.ts\"",
+    "icons": "node scripts/icons.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

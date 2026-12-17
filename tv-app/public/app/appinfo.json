@@ -1,0 +1,16 @@
+{
+  "id": "io.github.kmaciej98.magicremotebridge",
+  "version": "0.0.0",
+  "vendor": "kmaciej98",
+  "type": "web",
+  "main": "index.html",
+  "title": "MagicRemoteBridge",
+  "appDescription": "Controls your PC with the remote of this TV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#3a46c4",
+  "resolution": "1920x1080",
+  "transparent": true,
+  "supportGIP": true,
+  "disableBackHistoryAPI": true
+}

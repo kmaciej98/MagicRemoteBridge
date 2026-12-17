@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>MagicRemoteBridge</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <div id="picture"></div>
+    <input id="keyboard" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" tabindex="-1">
+    <div id="message" role="status" hidden></div>
+    <div id="backdrop" hidden>
+      <div id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+        <h1 id="dialog-title"></h1>
+        <p id="dialog-text"></p>
+        <div id="dialog-buttons"></div>
+      </div>
+    </div>
+    <!-- Written by the PC when it makes the package -->
+    <script src="settings.js"></script>
+    <script src="main.js"></script>
+  </body>
+</html>

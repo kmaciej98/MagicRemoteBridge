@@ -1,0 +1,5 @@
+{
+  "id": "io.github.kmaciej98.magicremotebridge.service",
+  "description": "Wakes the PC and extends Developer Mode",
+  "services": [{ "name": "io.github.kmaciej98.magicremotebridge.service" }]
+}
