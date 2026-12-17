@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The part that works on the desktop of the user: input, cursor, commands.
+//!
+//! The service starts it as SYSTEM in the session of the user, because only SYSTEM can give input to programs with
+//! administrator rights, to the questions for them and to the logon screen. It does nothing on its own, everything comes
+//! from the service through a pipe. When the pipe breaks it cleans up and ends.
+
+mod command;
+pub(crate) mod cursor;
+pub(crate) mod injector;
+mod input;
+pub(crate) mod pointer;
+mod smoothing;
+mod worker;
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+use windows::Win32::{
+    System::{
+        SystemInformation::GetTickCount,
+        Threading::{
+            GetCurrentProcess, GetCurrentThread, SetPriorityClass, SetThreadPriority,
+            HIGH_PRIORITY_CLASS, THREAD_PRIORITY_TIME_CRITICAL,
+        },
+    },
+    UI::{
+        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    },
+};
+
+pub(crate) use self::{
+    command::{Command, Report, Settings},
+    input::WindowsInput,
+    worker::{run as work, Queue, RunCommand, Surroundings},
+};
+pub use self::{
+    injector::{InputEvent, InputSink},
+    pointer::PointerControl,
+};
+use crate::{
+    error::Context,
+    log, paths, user_task,
+    win::{
+        command_line,
+        pipe::Pipe,
+        process::{self, Process},
+        sync::Event,
+    },
+    Error, Result,
+};
+
+/// A task of the user changes a few settings. If it takes longer, something is wrong.
+const USER_TASK_TIMEOUT: Duration = Duration::from_secs(5);
+const REPORT_INTERVAL: Duration = Duration::from_secs(1);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Runs the agent. `pipe` is the name the service gave it. Returns when the service wants it to end or is gone.
+pub fn run(pipe: &str) -> Result<()> {
+    if let Err(e) = log::to_file("agent") {
+        // Happens when started by hand by somebody without the rights. Then the pipe will not work either.
+        eprintln!("{e}");
+    }
+    log::log_panics();
+    prepare_process();
+
+    let session = own_session()?;
+    log::info!("Started in session {session}");
+    let result = serve(
+        pipe,
+        Box::new(WindowsInput::new()),
+        Box::new(SessionPointer { session }),
+        Arc::new(move |command| run_as_user(session, command)),
+    );
+    log::info!("Ended");
+    result
+}
+
+/// Works for the service at the other end of the pipe.
+pub(crate) fn serve(
+    pipe: &str,
+    sink: Box<dyn InputSink>,
+    pointer: Box<dyn PointerControl>,
+    run_command: Arc<RunCommand>,
+) -> Result<()> {
+    let pipe = Arc::new(Pipe::connect(pipe)?);
+    let end = Arc::new(Event::new()?);
+    let queue = Queue::new()?;
+    thread::Builder::new()
+        .name("pipe".into())
+        .spawn({
+            let (pipe, end, queue) = (pipe.clone(), end.clone(), queue.clone());
+            move || read_commands(&pipe, &end, &queue)
+        })
+        .context("starting a thread")?;
+
+    let report_idle = Arc::new(AtomicBool::new(false));
+    start_reports(pipe, end.clone(), report_idle.clone())?;
+    let report_idle = Box::new(move |on| report_idle.store(on, Ordering::Relaxed));
+    let surroundings = Surroundings {
+        sink,
+        pointer,
+        run_command,
+        report_idle,
+    };
+    let result = work(&queue, surroundings);
+    end.set();
+    result
+}
+
+/// The cursor has to glide also while a game uses the whole processor. What cannot be set only makes it a little worse.
+fn prepare_process() {
+    // SAFETY: These functions have no requirements, the handles are always valid.
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        // Without it Windows would lie about the size of the screen. Fails if the manifest says the same already.
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+fn read_commands(pipe: &Pipe, end: &Event, queue: &Queue) {
+    loop {
+        match pipe.read(end.handle()) {
+            Ok(message) => match serde_json::from_slice(&message) {
+                Ok(command) => queue.push(command),
+                // Cannot happen between two parts of the same program. The message is not logged, it could be typed text.
+                Err(e) => log::error!("Unknown command from the service, in column {}", e.column()),
+            },
+            Err(_) => {
+                // The service told us to stop before, or it has crashed. Either way nobody is in control any more.
+                queue.push(Command::Stop);
+                return;
+            }
+        }
+    }
+}
+
+fn start_reports(pipe: Arc<Pipe>, end: Arc<Event>, wanted: Arc<AtomicBool>) -> Result<()> {
+    let work = move || loop {
+        if crate::win::sync::wait_any(&[end.handle()], Some(REPORT_INTERVAL)).is_some() {
+            return;
+        }
+        if wanted.load(Ordering::Relaxed) {
+            let report = serde_json::to_vec(&Report::Idle {
+                seconds: idle_seconds(),
+            })
+            .unwrap_or_default();
+            if pipe.write(&report, end.handle(), WRITE_TIMEOUT).is_err() {
+                return;
+            }
+        }
+    };
+    thread::Builder::new()
+        .name("reports".into())
+        .spawn(work)
+        .context("starting a thread")?;
+    Ok(())
+}
+
+/// Time since the last input in this session.
+pub(crate) fn idle_seconds() -> u32 {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The structure has its size set.
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return 0;
+    }
+    // SAFETY: Has no requirements. Both times start again at zero after 49 days, the difference is right anyway.
+    unsafe { GetTickCount() }.wrapping_sub(info.dwTime) / 1000
+}
+
+fn own_session() -> Result<u32> {
+    process::session_of(std::process::id())
+}
+
+/// Changes the pointer of the session this process is in, and restores it as its user.
+struct SessionPointer {
+    session: u32,
+}
+
+impl PointerControl for SessionPointer {
+    fn show_app_cursor(&mut self) -> Result<()> {
+        cursor::show()
+    }
+
+    fn set_neutral_speed(&mut self) -> Result<()> {
+        cursor::set_neutral_speed()
+    }
+
+    fn restore_all(&mut self) -> Result<()> {
+        if !restore_as_user(self.session, user_task::RESTORE_POINTER)? {
+            // The logon screen. It belongs to SYSTEM, and so does this process.
+            user_task::run(user_task::RESTORE_POINTER)?;
+        }
+        Ok(())
+    }
+
+    fn restore_speed(&mut self) -> Result<()> {
+        if !restore_as_user(self.session, user_task::RESTORE_SPEED)? {
+            user_task::run(user_task::RESTORE_SPEED)?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs a task that has to succeed. Returns false if nobody is logged on there.
+pub(crate) fn restore_as_user(session: u32, task: &str) -> Result<bool> {
+    match run_user_task(session, task, USER_TASK_TIMEOUT)? {
+        None => Ok(false),
+        Some(0) => Ok(true),
+        Some(code) => Err(Error::Other(format!(
+            "the task {task} failed with code {code:#x}"
+        ))),
+    }
+}
+
+/// Runs a [`user_task`] as the user of a session and waits for it. Returns its exit code, or `None` if nobody is logged on
+/// there.
+pub(crate) fn run_user_task(session: u32, task: &str, timeout: Duration) -> Result<Option<u32>> {
+    let exe = std::env::current_exe().context("finding this program")?;
+    let command = command_line(&exe, &["--user-task", task]);
+    let Some(process) = process::start_as_user(session, &exe, &command)? else {
+        return Ok(None);
+    };
+    let code = process.wait(timeout);
+    if code.is_none() {
+        process.terminate();
+        return Err(Error::Other(format!("the task {task} does not end")));
+    }
+    Ok(code)
+}
+
+/// Runs a command line of the user, as the user. Never as SYSTEM: if nobody is logged on, nothing happens.
+fn run_as_user(session: u32, command: &str) -> Result<()> {
+    let start = |exe: &std::path::Path, line: &str| process::start_as_user(session, exe, line);
+    match run_in_cmd(command, start)? {
+        Some(_) => Ok(()),
+        None => Err(Error::Other("nobody is logged on".into())),
+    }
+}
+
+/// Through cmd.exe, so that everything works that works in its window, such as `start` or a batch file.
+pub(crate) fn run_in_cmd<T>(
+    command: &str,
+    start: impl FnOnce(&std::path::Path, &str) -> Result<T>,
+) -> Result<T> {
+    let cmd = paths::system_folder().join("cmd.exe");
+    start(&cmd, &cmd_line(&cmd, command))
+}
+
+pub(crate) fn run_like_this(command: &str) -> Result<Process> {
+    run_in_cmd(command, process::start_like_this)
+}
+
+/// With /s, cmd removes the first and the last quote and leaves the rest as it is. With /d it ignores commands in the
+/// registry that would run before.
+fn cmd_line(cmd: &std::path::Path, command: &str) -> String {
+    format!("\"{}\" /d /s /c \"{command}\"", cmd.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::testing::TempFolder;
+
+    #[test]
+    fn commands_with_quotes() {
+        let folder = TempFolder::new();
+        let file = folder.path().join("with space.txt");
+        let process = run_like_this(&format!("echo \"a b\"> \"{}\"", file.display())).unwrap();
+        assert_eq!(process.wait(Duration::from_secs(20)), Some(0));
+        assert_eq!(std::fs::read_to_string(file).unwrap().trim(), "\"a b\"");
+    }
+
+    #[test]
+    fn only_with_a_pipe() {
+        assert!(Pipe::connect("0123").is_err());
+        assert!(own_session().is_ok());
+        idle_seconds();
+    }
+}
