@@ -1,5 +1,6 @@
 [package]
 name = "mrb-link"
+description = "Encrypted connection between the TV app and the PC"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -7,4 +8,18 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The TV's side of the connection, for programs that test the PC side.
+client = []
+
 [dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+getrandom = "0.4.4"
+hkdf = "0.13.0"
+hmac = { version = "0.13.0", features = ["zeroize"] }
+p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "getrandom"] }
+serde = "1.0.230"
+sha2 = { version = "0.11.3", features = ["zeroize"] }
+thiserror = "2.0.21"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+zeroize = "1.9.2"
