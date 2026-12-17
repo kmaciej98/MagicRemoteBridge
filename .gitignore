@@ -1,0 +1,7 @@
+/target/
+/dist/
+node_modules/
+/tv-app/dist/
+/app/ui/dist/
+/app/gen/
+*.log

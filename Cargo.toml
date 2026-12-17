@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "app"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["kmaciej98"]
+license = "Apache-2.0"
+repository = "https://github.com/kmaciej98/MagicRemoteBridge"
+publish = false
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

@@ -1,0 +1,10 @@
+[package]
+name = "mrb-link"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
