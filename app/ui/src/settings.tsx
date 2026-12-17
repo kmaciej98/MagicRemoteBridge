@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  isUsablePort,
   toFailure,
   type Failure,
+  type Outdated,
   type Progress,
   type Settings as SettingsData,
   type State,
@@ -14,6 +16,7 @@ import {
 } from "./backend";
 import { Buttons } from "./buttons";
 import {
+  ActionRow,
   Button,
   Card,
   Checkbox,
@@ -50,7 +53,7 @@ type Installation =
 export function Settings({ version }: { version: string }) {
   const { t, backend } = useUi();
   const [state, setState] = useState<State | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
+  const [status, setStatus] = useState<Status | "unknown" | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
   const [page, setPage] = useState<Page>({ name: "main" });
   const [selected, setSelected] = useState<string | null>(null);
@@ -92,6 +95,8 @@ export function Settings({ version }: { version: string }) {
       try {
         const next = await backend.status();
         if (!stopped) setStatus(next);
+      } catch {
+        if (!stopped) setStatus("unknown");
       } finally {
         if (!stopped) timer = window.setTimeout(poll, STATUS_INTERVAL_MS);
       }
@@ -112,7 +117,14 @@ export function Settings({ version }: { version: string }) {
             {t.loading}
           </p>
         ) : (
-          <LoadFailure failure={toFailure(failure)} onReset={opened} />
+          <LoadFailure
+            failure={toFailure(failure)}
+            onRetry={() => {
+              setFailure(null);
+              void load(opened);
+            }}
+            onReset={opened}
+          />
         )}
       </main>
     );
@@ -130,7 +142,8 @@ export function Settings({ version }: { version: string }) {
   const saveTv = (changed: Tv, change: Partial<TvOptions>) => {
     const options = { ...changed.options, ...change };
     setFailure(null);
-    setInstallation(null);
+    // A message about the last installation is out of date now, its progress is not.
+    setInstallation((current) => (current?.phase === "running" ? current : null));
     setState({ ...state, tvs: state.tvs.map((known) => (known === changed ? { ...known, options } : known)) });
     queue.add(`tv ${changed.id}`, () => backend.saveTv(changed.id, options));
   };
@@ -251,6 +264,7 @@ export function Settings({ version }: { version: string }) {
           tv={tv}
           onSettings={saveSettings}
           onTv={saveTv}
+          locked={installing}
           onButtons={() => setPage({ name: "buttons" })}
           onFailure={setFailure}
         />
@@ -259,8 +273,8 @@ export function Settings({ version }: { version: string }) {
   );
 }
 
-/** There is nothing to show without the settings. Damaged ones can be replaced. */
-function LoadFailure(props: { failure: Failure; onReset: (state: State) => void }) {
+/** There is nothing to show without the settings. Damaged ones can be replaced, for anything else there is a retry. */
+function LoadFailure(props: { failure: Failure; onRetry: () => void; onReset: (state: State) => void }) {
   const { t, backend } = useUi();
   const { busy, failure, run } = useTask();
   return (
@@ -270,9 +284,12 @@ function LoadFailure(props: { failure: Failure; onReset: (state: State) => void 
           {t.status.reset}
         </Button>
       ) : (
-        <Button disabled={busy} onClick={() => void run(() => backend.openLogs())}>
-          {t.status.openLog}
-        </Button>
+        <span class="buttons">
+          <Button onClick={props.onRetry}>{t.tryAgain}</Button>
+          <Button disabled={busy} onClick={() => void run(() => backend.openLogs())}>
+            {t.status.openLog}
+          </Button>
+        </span>
       )}
     </FailureMessage>
   );
@@ -290,14 +307,15 @@ interface StatusView {
 
 function StatusLine(props: {
   state: State;
-  status: Status | null;
+  status: Status | "unknown" | null;
   onAdvanced: (control: "port" | "adapter") => void;
 }) {
   const { t, backend } = useUi();
   const { busy, failure, run } = useTask();
   if (!props.status) return null;
 
-  const view = describe(props.state, props.status, t, {
+  const unknown: StatusView = { tone: "bad", icon: "warning", title: t.status.unknown, hint: t.status.unknownHint };
+  const view = props.status === "unknown" ? unknown : describe(props.state, props.status, t, {
     port: () => props.onAdvanced("port"),
     adapter: () => props.onAdvanced("adapter"),
     log: () => void run(() => backend.openLogs()),
@@ -321,6 +339,8 @@ function StatusLine(props: {
     </>
   );
 }
+
+const BLOCKING: Outdated[] = ["version", "address", "port"];
 
 /** The one thing worth saying now: what prevents the remote from working first, then the next step. */
 function describe(
@@ -354,6 +374,8 @@ function describe(
       return bad(s.noInput, s.noInputHint, s.openLog, run.log);
     case "other_users_logged_on":
       return bad(s.otherUsers, s.otherUsersHint);
+    case "bad_config":
+      return bad(s.badConfig, s.badConfigHint, s.openLog, run.log);
   }
 
   if (status.connected.length > 0) {
@@ -364,8 +386,9 @@ function describe(
   if (state.tvs.length === 0) return neutral(s.noTv, s.noTvHint);
   const installed = state.tvs.filter((tv) => tv.installed);
   if (installed.length === 0) return neutral(s.notInstalled, s.notInstalledHint);
-  // With an old address or port the app on the TV cannot find this PC.
-  const reason = installed.every((tv) => tv.outdated.length > 0) ? installed[0]?.outdated[0] : undefined;
+  // With an old address, port or protocol the app on the TV cannot work with this PC. Other changes can wait.
+  const blocking = (tv: Tv) => tv.outdated.find((reason) => BLOCKING.includes(reason));
+  const reason = installed.every(blocking) ? blocking(installed[0]!) : undefined;
   return reason ? bad(s.outdated, t.tv.outdated[reason]) : neutral(s.ready, s.readyHint);
 }
 
@@ -537,11 +560,13 @@ function Advanced(props: {
   tv: Tv | null;
   onSettings: (change: Partial<SettingsData>) => void;
   onTv: (tv: Tv, change: Partial<TvOptions>) => void;
+  /** An installation is running: what goes into it cannot change now. */
+  locked: boolean;
   onButtons: () => void;
   onFailure: (error: unknown) => void;
 }) {
   const { t, backend } = useUi();
-  const { state, tv, onSettings, onTv, onFailure } = props;
+  const { state, tv, locked, onSettings, onTv, onFailure } = props;
   const { settings, adapters } = state;
   const a = t.advanced;
 
@@ -559,13 +584,11 @@ function Advanced(props: {
   return (
     <>
       <Card>
-        <Row
+        <ActionRow
           label={a.buttons}
           hint={a.buttonsHint}
-          control={({ id, describedBy }) => (
-            <button type="button" id={id} class="icon-button" aria-describedby={describedBy} onClick={props.onButtons}>
-              <Icon name="chevronRight" />
-            </button>
+          control={(describedBy) => (
+            <IconButton icon="chevronRight" label={a.buttons} describedBy={describedBy} onClick={props.onButtons} />
           )}
         />
         <Row
@@ -598,7 +621,12 @@ function Advanced(props: {
             />
           )}
         />
-        <PortRow port={settings.port} note={portNote} onChange={(port) => onSettings({ port })} />
+        <PortRow
+          port={settings.port}
+          blocked={state.blockedPorts}
+          note={portNote}
+          onChange={(port) => onSettings({ port })}
+        />
       </Card>
 
       {tv && (
@@ -610,6 +638,7 @@ function Advanced(props: {
             control={({ id }) => (
               <Select
                 id={id}
+                disabled={locked}
                 value={tv.options.longPressMs}
                 options={withCurrent(LONG_PRESS_MS, tv.options.longPressMs).map((value) => ({
                   value,
@@ -626,6 +655,7 @@ function Advanced(props: {
             control={(ids) => (
               <Switch
                 {...ids}
+                disabled={locked}
                 checked={tv.options.directHdmi}
                 onChange={(directHdmi) => onTv(tv, { directHdmi })}
               />
@@ -638,36 +668,43 @@ function Advanced(props: {
             control={(ids) => (
               <Switch
                 {...ids}
+                disabled={locked}
                 checked={tv.options.extendDevMode}
                 onChange={(extendDevMode) => onTv(tv, { extendDevMode })}
               />
             )}
           />
+          {tv.hostKey && (
+            <div class="identity">
+              <p>{t.tv.identity}</p>
+              <p class="hint technical">{t.tv.identityHint(tv.hostKey)}</p>
+            </div>
+          )}
         </Card>
       )}
 
       <Card>
-        <Row
+        <ActionRow
           label={a.logs}
-          control={({ id }) => (
-            <Button id={id} onClick={() => void backend.openLogs().catch(onFailure)}>
+          control={(describedBy) => (
+            <Button describedBy={describedBy} onClick={() => void backend.openLogs().catch(onFailure)}>
               {a.open}
             </Button>
           )}
         />
-        <Row
+        <ActionRow
           label={a.about(props.version)}
           hint={a.aboutHint}
-          control={({ id }) => (
-            <Button id={id} onClick={() => void backend.openLicences().catch(onFailure)}>
+          control={(describedBy) => (
+            <Button describedBy={describedBy} onClick={() => void backend.openLicences().catch(onFailure)}>
               {a.licences}
             </Button>
           )}
         />
-        <Row
+        <ActionRow
           label={a.uninstall}
-          control={({ id }) => (
-            <Button id={id} onClick={() => void backend.uninstall().catch(onFailure)}>
+          control={(describedBy) => (
+            <Button describedBy={describedBy} onClick={() => void backend.uninstall().catch(onFailure)}>
               {a.uninstallButton}
             </Button>
           )}
@@ -677,7 +714,12 @@ function Advanced(props: {
   );
 }
 
-function PortRow(props: { port: number; note: string | false; onChange: (port: number) => void }) {
+function PortRow(props: {
+  port: number;
+  blocked: number[];
+  note: string | false;
+  onChange: (port: number) => void;
+}) {
   const { t } = useUi();
   const [text, setText] = useState(String(props.port));
   const saved = useRef(props.port);
@@ -687,7 +729,7 @@ function PortRow(props: { port: number; note: string | false; onChange: (port: n
   }
 
   const port = /^\d{1,5}$/.test(text.trim()) ? Number(text) : NaN;
-  const valid = port >= 1024 && port <= 65535;
+  const valid = isUsablePort(port, props.blocked);
   const save = () => {
     if (valid && port !== props.port) props.onChange(port);
   };

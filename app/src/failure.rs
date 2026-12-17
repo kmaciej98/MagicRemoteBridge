@@ -21,6 +21,10 @@ pub enum Code {
     BadSettings,
     NewerSettings,
     SetupBroken,
+    /// An older service of this program is still being removed by Windows.
+    ServiceBeingRemoved,
+    /// The setup file was replaced or moved while it ran with administrator rights.
+    SetupFileChanged,
     Other,
 }
 
@@ -56,6 +60,7 @@ impl From<mrb_host::Error> for Failure {
         let code = match &error {
             mrb_host::Error::BadConfig(_) => Code::BadSettings,
             mrb_host::Error::NewerConfig => Code::NewerSettings,
+            mrb_host::Error::ServiceBeingRemoved => Code::ServiceBeingRemoved,
             mrb_host::Error::System { source, .. }
                 if source.kind() == std::io::ErrorKind::PermissionDenied =>
             {
@@ -86,6 +91,14 @@ impl From<SetupError> for Failure {
     fn from(error: SetupError) -> Self {
         let code = match &error {
             SetupError::NotElevated => Code::NotAllowed,
+            SetupError::Failed {
+                cause: mrb_host::Error::ServiceBeingRemoved,
+                ..
+            } => Code::ServiceBeingRemoved,
+            SetupError::Failed {
+                cause: mrb_host::Error::SetupFileChanged,
+                ..
+            } => Code::SetupFileChanged,
             SetupError::Failed { undone: false, .. } => Code::SetupBroken,
             SetupError::Failed { .. } => Code::Other,
         };

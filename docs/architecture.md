@@ -36,6 +36,9 @@ The first argument decides what the executable is. Nothing that does not need a 
 | `--agent <pipe>` | SYSTEM in the user's session, by the service | Injects input |
 | `--user-task <task>` | logged-on user, by the agent | What needs the user's own profile |
 
+A process that starts itself again with administrator rights adds `--elevated`. If it still has none, for example for a
+standard user with UAC turned off, it says so instead of asking again.
+
 Why so many:
 
 - A service can listen before anybody is logged on, but it has no desktop to send input to. The agent has one. Because it
@@ -75,6 +78,12 @@ except for the passphrase that the user types into it.
 - Changes are saved at once. `saving.ts` sends them one after another and leaves out what is already outdated.
 - WebView2 keeps its files in a new folder for every window, which is deleted afterwards. With administrator rights this
   folder is under the Windows folder, where other programs of the user cannot tamper with it.
+
+- While the user chooses keys for a remote button, a low-level keyboard hook (`app/src/keyboard.rs`) passes every key to
+  the page instead of Windows, so that the Windows key and Print Screen can be chosen too. It lets go when the page says so,
+  when the window is not in front any more, and after 30 seconds at the latest.
+- An open settings window waits for a named event, so that the tray can bring it to the front without asking for
+  administrator rights again.
 
 Uninstalling uses the message boxes of Windows instead of the page, so that it works even if WebView2 does not.
 

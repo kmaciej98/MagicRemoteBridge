@@ -23,6 +23,10 @@ pub enum Error {
     /// when it starts.
     #[error("the service is stopping")]
     ServiceStopping,
+    /// The setup refuses to install itself: its file was moved or replaced after it was started, or another program had it
+    /// open so that it could not be protected.
+    #[error("the setup file was moved or changed after it was started")]
+    SetupFileChanged,
     #[error("{0}")]
     Other(String),
 }

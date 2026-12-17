@@ -31,6 +31,9 @@ pub struct Texts {
     pub uninstall_done: &'static str,
     pub uninstall_failed: &'static str,
 
+    pub not_elevated_title: &'static str,
+    pub not_elevated_text: &'static str,
+
     pub cancel: &'static str,
     pub error_title: &'static str,
 }
@@ -57,6 +60,10 @@ const ENGLISH: Texts = Texts {
     uninstall_done: "MagicRemoteBridge was uninstalled",
     uninstall_failed: "MagicRemoteBridge could not be uninstalled",
 
+    not_elevated_title: "Administrator rights are needed",
+    not_elevated_text: "Windows started MagicRemoteBridge without them. Sign in with an administrator account, or ask \
+                        an administrator to do this.",
+
     cancel: "Cancel",
     error_title: "Something went wrong",
 };
@@ -82,6 +89,10 @@ const POLISH: Texts = Texts {
     uninstall_running: "Odinstalowywanie",
     uninstall_done: "Odinstalowano MagicRemoteBridge",
     uninstall_failed: "Nie udało się odinstalować MagicRemoteBridge",
+
+    not_elevated_title: "Potrzebne są uprawnienia administratora",
+    not_elevated_text: "System Windows uruchomił MagicRemoteBridge bez nich. Zaloguj się na konto administratora albo \
+                        poproś o to administratora.",
 
     cancel: "Anuluj",
     error_title: "Coś poszło nie tak",

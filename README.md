@@ -3,11 +3,12 @@
 Control a Windows PC with the remote of your LG TV. The PC is connected to the TV with HDMI; you point the remote at the
 screen and the Windows cursor follows. Click, scroll, type with the TV keyboard, pause a film, all from the sofa.
 
-- Pointer, click, right click (hold OK), dragging, wheel, all buttons, TV keyboard
+- Pointer, click, right click (hold OK), dragging, wheel, TV keyboard, and the buttons that webOS passes on to apps: arrows,
+  OK, Back, digits, colour buttons, channel and playback buttons (not volume, Home, settings or the microphone)
 - Smooth pointer movement and a large cursor that you can see from the sofa; your own cursor comes back when you use a mouse
 - Works in administrator windows, in permission prompts and on the Windows logon screen
 - Every button can press keys, a mouse button, or run a command
-- Wakes the PC up, and shuts it down after asking
+- Wakes the PC up, and shuts it down after asking (see [Waking the PC](#waking-the-pc))
 - One setup file. Nothing else to install, no command line
 
 ## Requirements
@@ -16,7 +17,8 @@ screen and the Windows cursor follows. Click, scroll, type with the TV keyboard,
 - LG TV with webOS TV 4 or newer (models from 2018 on) and a remote with a pointer
 - TV and PC in the same network, and the PC connected to the TV with HDMI
 - A free [LG developer account](https://webostv.developer.lge.com), because the TV only accepts apps from outside the LG
-  store in Developer Mode
+  store in Developer Mode. Developer Mode ends after some time unless it is extended. MagicRemoteBridge extends it
+  automatically (an option in *Advanced*); while it does, LG's Developer Mode app may flash up on the TV for a moment.
 
 ## Install
 
@@ -52,15 +54,24 @@ PC in your router avoids that.
 |---|---|
 | The TV does not answer | The TV must be on and in the same network as the PC. Check the address |
 | Key Server is off | Open the Developer Mode app on the TV and turn on Key Server |
-| The picture stays black | Check the HDMI input. If it is right, turn off *Show the HDMI picture directly* in *Advanced* |
+| The picture stays black | Check that the PC is on and connected to the HDMI input chosen in the settings, and that the TV app says the same input. If the input was wrong, choose the right one and install again |
 | The app disappeared from the TV | Developer Mode expired. Turn it on again and install the app again |
 | The TV app cannot find the PC | Look at the status at the top of the settings. Other security programs may block the port, 41230 by default |
+
+### Waking the PC
+
+When the PC is off, the app on the TV shows that it cannot reach it (or that there is no picture on the HDMI input) and
+offers **Wake the PC**. This sends a Wake-on-LAN signal, which works only if Wake-on-LAN is turned on in the BIOS or UEFI
+of the PC and in the properties of its network adapter (*Device Manager > Network adapters > Power Management* and
+*Advanced*). A cable connection works much more reliably than Wi-Fi.
 
 ## Security
 
 - TV and PC know each other by a secret key that is made on your PC and delivered with the TV app. Nobody without that key
   can send input, and everything between TV and PC is encrypted (ECDH P-256, AES-256-GCM). The details are in
   [docs/protocol.md](docs/protocol.md).
+- The key reaches the TV over the SSH access of Developer Mode. Turn **Key Server** off in the Developer Mode app once
+  the TV is added. Anybody who can log in to the Developer Mode of your TV can read the key.
 - The firewall rule lets in connections from your local network only.
 - The program runs as a Windows service, because only a service can reach the logon screen and permission prompts. Commands
   that you bind to buttons run as the user who is logged on, not as the system.
@@ -76,7 +87,7 @@ settings of the program, or later on the TV.
 
 ## Build
 
-You need [Rust](https://rustup.rs) with the MSVC tools, and [Node.js](https://nodejs.org) 22 or newer.
+You need [Rust](https://rustup.rs) with the MSVC tools, and [Node.js](https://nodejs.org) 22.18 or newer.
 
 ```powershell
 .\build.ps1

@@ -147,10 +147,7 @@ pub(crate) fn own_file() -> Result<File> {
     match OWN_FILE.get() {
         Some(Some(file)) => file.try_clone().context("reading this program"),
         Some(None) if is_elevated() && process::own_image() != paths::installed_exe().ok() => {
-            Err(Error::Other(
-                "this program was moved, or is in use by another program, since it was started"
-                    .into(),
-            ))
+            Err(Error::SetupFileChanged)
         }
         _ => {
             let path = process::own_image()

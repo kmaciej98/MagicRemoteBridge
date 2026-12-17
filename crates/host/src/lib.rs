@@ -13,7 +13,7 @@ pub mod agent;
 pub mod config;
 pub mod dev;
 mod error;
-mod log;
+pub mod log;
 pub mod net;
 pub mod paths;
 pub mod quit;

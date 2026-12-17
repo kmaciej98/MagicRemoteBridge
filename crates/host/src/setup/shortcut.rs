@@ -15,7 +15,7 @@ use windows::{
     },
 };
 
-use crate::{error::Context, win::wide, Result, NAME};
+use crate::{error::Context, paths, win::wide, Result, NAME};
 
 /// Creates or replaces a shortcut to `exe`.
 pub fn create(shortcut: &Path, exe: &Path) -> Result<()> {
@@ -26,7 +26,8 @@ pub fn create(shortcut: &Path, exe: &Path) -> Result<()> {
             link.SetPath(&wide(exe))?;
             link.SetIconLocation(&wide(exe), 0)?;
             link.SetDescription(&wide(NAME))?;
-            link.SetWorkingDirectory(&wide(exe.parent().unwrap_or(exe)))?;
+            // Not the folder of the program: a window started from here would keep it from being removed.
+            link.SetWorkingDirectory(&wide(paths::system_folder()))?;
             link.cast::<IPersistFile>()?.Save(&wide(shortcut), true)
         }
     })

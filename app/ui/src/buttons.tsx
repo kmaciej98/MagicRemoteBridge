@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState } from "preact/hooks";
-import type { Action, ActionType, ButtonId, MouseButton } from "./backend";
+import { useEffect, useState } from "preact/hooks";
+import type { Action, ActionType, ButtonId, KeyEvent, MouseButton } from "./backend";
 import { Button, Card, PageTitle, Section, Select, useUi } from "./components";
-import { combinationName, isModifier, keyCode, ordered } from "./keys";
+import { combinationName, isModifier, ordered } from "./keys";
 import type { Texts } from "./texts";
 
 type Bindings = Record<ButtonId, Action>;
@@ -48,7 +48,8 @@ export function Buttons(props: {
           <Card>
             {group.buttons.map((button) => (
               <Binding
-                key={button}
+                // A new action, for example after restoring the defaults, starts the row anew.
+                key={`${button} ${JSON.stringify(props.bindings[button])}`}
                 name={buttonName(button, t)}
                 colour={COLOURS[button]}
                 action={props.bindings[button] ?? { type: "nothing" }}
@@ -103,7 +104,7 @@ function Binding(props: {
         />
         {type === "mouse" && action.type === "mouse" && (
           <Select
-            label={t.buttons.mouse[action.button]}
+            label={t.buttons.mouseFor(name)}
             value={action.button}
             options={MOUSE_BUTTONS.map((value) => ({ value, label: t.buttons.mouse[value] }))}
             onChange={(button) => onChange({ type: "mouse", button })}
@@ -120,7 +121,7 @@ function Binding(props: {
           <CommandField
             label={t.buttons.commandFor(name)}
             command={action.type === "command" ? action.command : ""}
-            onChange={(command) => complete({ type: "command", command })}
+            onChange={complete}
           />
         )}
       </div>
@@ -128,7 +129,8 @@ function Binding(props: {
   );
 }
 
-function CommandField(props: { label: string; command: string; onChange: (command: string) => void }) {
+/** An empty command means that the button does nothing. */
+function CommandField(props: { label: string; command: string; onChange: (action: Action) => void }) {
   const { t } = useUi();
   return (
     <input
@@ -140,71 +142,109 @@ function CommandField(props: { label: string; command: string; onChange: (comman
       defaultValue={props.command}
       onChange={(event) => {
         const command = event.currentTarget.value.trim();
-        if (command !== "") props.onChange(command);
+        props.onChange(command === "" ? { type: "nothing" } : { type: "command", command });
       }}
     />
   );
 }
 
-/** Press the button, then the keys. The combination is complete when the first key is released. */
+const ESCAPE = 0x1b;
+/** After Esc alone there is this long to cancel with a second Esc. Otherwise Esc is the key. */
+const ESCAPE_AGAIN_MS = 1500;
+
+/**
+ * Press the button, then the keys. The combination is complete when all keys are released. The program catches every
+ * key meanwhile, also those that Windows would act on, so the keyboard cannot leave: Esc twice cancels, and so does the
+ * Cancel button or clicking anywhere else.
+ */
 function KeyRecorder(props: { label: string; keys: number[]; onChange: (keys: number[]) => void }) {
-  const { t } = useUi();
+  const { t, backend } = useUi();
   const [recording, setRecording] = useState(false);
   const [held, setHeld] = useState<number[]>([]);
-  const button = useRef<HTMLButtonElement>(null);
+  const [escapePending, setEscapePending] = useState(false);
 
   useEffect(() => {
     if (!recording) return;
-    let pressed: number[] = [];
-    const finish = () => {
+    let stopped = false;
+    let stop: (() => Promise<void>) | null = null;
+    let timer = 0;
+    const down = new Set<number>();
+    let combination: number[] = [];
+    let escapeOnce = false;
+
+    const end = (keys: number[] | null) => {
+      if (stopped) return;
+      stopped = true;
+      window.clearTimeout(timer);
+      void stop?.();
       setRecording(false);
       setHeld([]);
-      if (pressed.length > 0) props.onChange(pressed);
+      setEscapePending(false);
+      if (keys) props.onChange(keys);
     };
-    const down = (event: KeyboardEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const code = keyCode(event);
-      if (code === null || event.repeat) return;
-      // One ordinary key together with any modifiers.
-      pressed = ordered([...pressed.filter((key) => isModifier(key) || isModifier(code)), code]);
-      setHeld(pressed);
+    const released = (keys: number[]) => {
+      const escape = keys.length === 1 && keys[0] === ESCAPE;
+      if (escape && escapeOnce) return end(null);
+      if (!escape) return end(keys);
+      escapeOnce = true;
+      setEscapePending(true);
+      timer = window.setTimeout(() => end([ESCAPE]), ESCAPE_AGAIN_MS);
     };
-    const up = (event: KeyboardEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      // The release of the Enter or Space that started the recording does not count.
-      if (pressed.length > 0) finish();
+    const listener = ({ key, down: pressed }: KeyEvent) => {
+      if (pressed) {
+        if (down.has(key)) return;
+        down.add(key);
+        if (combination.length === 0 && !(key === ESCAPE && escapeOnce)) {
+          window.clearTimeout(timer);
+          escapeOnce = false;
+          setEscapePending(false);
+        }
+        // One ordinary key together with any modifiers.
+        combination = ordered([...combination.filter((other) => isModifier(other) || isModifier(key)), key]);
+        setHeld(combination);
+      } else if (down.delete(key) && down.size === 0 && combination.length > 0) {
+        const keys = combination;
+        combination = [];
+        released(keys);
+      }
     };
-    const cancel = () => {
-      pressed = [];
-      finish();
-    };
-    window.addEventListener("keydown", down, true);
-    window.addEventListener("keyup", up, true);
+
+    const cancel = () => end(null);
     window.addEventListener("blur", cancel);
-    button.current?.addEventListener("blur", cancel);
+    void backend.recordKeys(listener).then(
+      (stopRecording) => {
+        stop = stopRecording;
+        if (stopped) void stop();
+      },
+      cancel,
+    );
     return () => {
-      window.removeEventListener("keydown", down, true);
-      window.removeEventListener("keyup", up, true);
       window.removeEventListener("blur", cancel);
-      button.current?.removeEventListener("blur", cancel);
+      end(null);
     };
   }, [recording]);
 
-  const text = recording
-    ? combinationName(held, t) || t.buttons.recording
-    : combinationName(props.keys, t) || t.buttons.record;
-
+  if (!recording) {
+    const text = combinationName(props.keys, t) || t.buttons.record;
+    return (
+      <button
+        type="button"
+        class="button keys"
+        aria-label={`${props.label}: ${text}`}
+        onClick={() => setRecording(true)}
+      >
+        {text}
+      </button>
+    );
+  }
+  const text = combinationName(held, t) || t.buttons.recording;
   return (
-    <button
-      ref={button}
-      type="button"
-      class={`button keys${recording ? " recording" : ""}`}
-      aria-label={`${props.label}: ${text}`}
-      onClick={() => setRecording(true)}
-    >
-      {text}
-    </button>
+    <span class="recorder">
+      <span class="button keys recording" role="status" aria-label={`${text}. ${t.buttons.recordingHint}`}>
+        {text}
+      </span>
+      <span class="hint">{escapePending ? t.buttons.escapeAgain : t.buttons.recordingHint}</span>
+      <Button onClick={() => setRecording(false)}>{t.cancel}</Button>
+    </span>
   );
 }

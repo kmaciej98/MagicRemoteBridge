@@ -7,18 +7,117 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Command,
+    thread,
 };
 
+use mrb_host::setup;
 use windows::{
     core::HSTRING,
     Win32::{
-        Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE},
-        System::{SystemInformation::GetWindowsDirectoryW, Threading::CreateMutexW},
+        Foundation::{
+            CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+            HANDLE, HLOCAL, WAIT_OBJECT_0,
+        },
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        },
+        System::{
+            SystemInformation::GetWindowsDirectoryW,
+            Threading::{
+                CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject,
+                EVENT_MODIFY_STATE, INFINITE,
+            },
+        },
         UI::WindowsAndMessaging::{
-            FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            AllowSetForegroundWindow, FindWindowW, IsIconic, SetForegroundWindow, ShowWindow,
+            ASFW_ANY, SW_RESTORE,
         },
     },
 };
+
+/// Added to the arguments when the program starts itself again with administrator rights.
+pub const ELEVATED: &str = "--elevated";
+
+/// Starts this program again with administrator rights. Windows asks the user; false means that they said no.
+pub fn relaunch_elevated(arguments: &[&str]) -> mrb_host::Result<bool> {
+    let mut arguments = arguments.to_vec();
+    arguments.push(ELEVATED);
+    setup::relaunch_elevated(&arguments)
+}
+
+pub fn leave_start_folder() {
+    let system = windows_folder().join("System32");
+    // Staying in the folder is no worse than before.
+    let _ = std::env::set_current_dir(system);
+}
+
+/// Lets another process of this user, also one without administrator rights, bring a window of this one to the front.
+/// `name` is per session. Returns false if somebody else made the event first: then it is not used.
+pub fn listen_for_show(name: &str, show: impl Fn() + Send + 'static) -> bool {
+    // SYSTEM and administrators everything, the interactive user may only signal.
+    const RIGHTS: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100002;;;IU)";
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let rights = HSTRING::from(RIGHTS);
+    // SAFETY: The string and the pointer for the result are valid for the call.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &rights,
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let name = HSTRING::from(format!("Local\\MagicRemoteBridge.{name}"));
+    // SAFETY: The name and the attributes are valid for the call.
+    let event = unsafe { CreateEventW(Some(&attributes), false, false, &name) };
+    // SAFETY: Has no requirements. Must come right after the call that set it.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    // SAFETY: Allocated by Windows for us, and the event has its copy.
+    unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    let Ok(event) = event else { return false };
+    if existed {
+        // SAFETY: Our handle, closed once.
+        let _ = unsafe { CloseHandle(event) };
+        return false;
+    }
+    let event = event.0 as isize;
+    thread::spawn(move || loop {
+        // SAFETY: The handle stays open for as long as the process lives.
+        if unsafe { WaitForSingleObject(HANDLE(event as _), INFINITE) } != WAIT_OBJECT_0 {
+            return;
+        }
+        show();
+    });
+    true
+}
+
+/// Asks the process that listens with [`listen_for_show`] to show its window. Returns false if there is none.
+pub fn ask_to_show(name: &str) -> bool {
+    let name = HSTRING::from(format!("Local\\MagicRemoteBridge.{name}"));
+    // SAFETY: The name is valid for the call.
+    let Ok(event) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) }) else {
+        return false;
+    };
+    // SAFETY: The handle was opened for this. The window may come to the front, because the user clicked here.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let signalled = SetEvent(event).is_ok();
+        let _ = CloseHandle(event);
+        signalled
+    }
+}
 
 /// Keeps a second instance in the same session from starting. Ends with the process.
 pub struct Instance {

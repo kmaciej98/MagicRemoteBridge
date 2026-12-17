@@ -102,14 +102,16 @@ export function Setup({ start }: { start: Start }) {
           failure={toFailure(phase.error)}
           title={t.setup.failed}
           advice={
-            toFailure(phase.error).code === "setupBroken"
+            // A known cause has its own advice.
+            toFailure(phase.error).code !== "other"
               ? undefined
               : installed === null
                 ? t.setup.failedHint
                 : t.setup.failedUpdateHint
           }
         >
-          <Button onClick={install}>{t.tryAgain}</Button>
+          {/* The same file would only fail the same way. */}
+          {toFailure(phase.error).code !== "setupFileChanged" && <Button onClick={install}>{t.tryAgain}</Button>}
         </FailureMessage>
       )}
 

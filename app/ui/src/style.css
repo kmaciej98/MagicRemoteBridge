@@ -563,6 +563,18 @@ input[type="range"]::-webkit-slider-thumb {
   margin-top: 10px;
 }
 
+.actions .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .done {
   display: flex;
   align-items: center;
@@ -757,7 +769,7 @@ form {
 .binding-controls {
   display: grid;
   flex: none;
-  grid-template-columns: 180px 180px;
+  grid-template-columns: 196px 196px;
   align-items: center;
   gap: 8px;
 }
@@ -776,6 +788,17 @@ form {
 
 .button.keys {
   padding: 5px 8px;
+}
+
+.recorder {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.recorder .button {
+  min-height: 28px;
 }
 
 .button.recording {
@@ -805,6 +828,17 @@ dialog[open] {
 
 dialog h2 {
   font: 600 20px/28px "Segoe UI Variable Display", "Segoe UI", sans-serif;
+}
+
+.keys-compared {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.keys-compared dd {
+  margin: 0;
 }
 
 .dialog-buttons {

@@ -44,7 +44,7 @@ export function Spinner() {
 /* Controls */
 
 interface ButtonProps {
-  id?: string;
+  describedBy?: string;
   children: ComponentChildren;
   onClick?: () => void;
   primary?: boolean;
@@ -53,10 +53,10 @@ interface ButtonProps {
   submit?: boolean;
 }
 
-export function Button({ id, children, onClick, primary, large, disabled, submit }: ButtonProps) {
+export function Button({ describedBy, children, onClick, primary, large, disabled, submit }: ButtonProps) {
   return (
     <button
-      id={id}
+      aria-describedby={describedBy}
       type={submit ? "submit" : "button"}
       class={`button${primary ? " primary" : ""}${large ? " large" : ""}`}
       disabled={disabled}
@@ -67,13 +67,20 @@ export function Button({ id, children, onClick, primary, large, disabled, submit
   );
 }
 
-export function IconButton(props: { icon: IconName; label: string; onClick: () => void; disabled?: boolean }) {
+export function IconButton(props: {
+  icon: IconName;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  describedBy?: string;
+}) {
   return (
     <button
       type="button"
       class="icon-button"
       title={props.label}
       aria-label={props.label}
+      aria-describedby={props.describedBy}
       disabled={props.disabled}
       onClick={props.onClick}
     >
@@ -121,7 +128,13 @@ export function Select<T>({ id, label, value, options, onChange, disabled }: Sel
   );
 }
 
-export function Switch(props: { id?: string; checked: boolean; onChange: (on: boolean) => void; describedBy?: string }) {
+export function Switch(props: {
+  id?: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  describedBy?: string;
+  disabled?: boolean;
+}) {
   return (
     <input
       id={props.id}
@@ -129,6 +142,7 @@ export function Switch(props: { id?: string; checked: boolean; onChange: (on: bo
       type="checkbox"
       role="switch"
       checked={props.checked}
+      disabled={props.disabled}
       aria-describedby={props.describedBy}
       onChange={(event) => props.onChange(event.currentTarget.checked)}
     />
@@ -221,6 +235,29 @@ export function Row({ id: known, label, hint, note, control }: RowProps) {
         </div>
       </div>
       <div class="row-control">{control({ id, describedBy })}</div>
+    </div>
+  );
+}
+
+/**
+ * A row whose control is a button with its own text. The text of the row only describes it: a screen reader reads the
+ * button's text first, as it is seen.
+ */
+export function ActionRow(props: { label: string; hint?: string; control: (describedBy: string) => ComponentChildren }) {
+  const id = useId();
+  return (
+    <div class="row">
+      <div class="row-text">
+        <p class="label" id={`${id}-label`}>
+          {props.label}
+        </p>
+        {props.hint && (
+          <p class="hint" id={`${id}-hint`}>
+            {props.hint}
+          </p>
+        )}
+      </div>
+      <div class="row-control">{props.control(props.hint ? `${id}-label ${id}-hint` : `${id}-label`)}</div>
     </div>
   );
 }

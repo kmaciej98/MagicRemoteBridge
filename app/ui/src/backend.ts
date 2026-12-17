@@ -62,6 +62,26 @@ export interface Tv {
   options: TvOptions;
   installed: boolean;
   outdated: Outdated[];
+  /** Fingerprint of the key with which the TV identified itself when it was paired. */
+  hostKey: string | null;
+}
+
+/** Ports below 1024 need special rights on some systems, and routers may treat them specially. */
+export const isUsablePort = (port: number, blocked: number[]) =>
+  Number.isInteger(port) && port >= 1024 && port <= 65535 && !blocked.includes(port);
+
+/** Pairing found a TV whose key differs from the one known for it. Pairing again with `acceptKey: now` saves it. */
+export interface KeyChanged {
+  before: string;
+  now: string;
+}
+
+export type Paired = { state: State } | { keyChanged: KeyChanged };
+
+/** A key on the PC keyboard, as Windows names it. */
+export interface KeyEvent {
+  key: number;
+  down: boolean;
 }
 
 export interface Adapter {
@@ -76,6 +96,8 @@ export interface State {
   startWithWindows: boolean;
   tvs: Tv[];
   adapters: Adapter[];
+  /** Ports that the browser of the TV refuses to connect to. */
+  blockedPorts: number[];
 }
 
 /** See `crates/host/src/status.rs`. */
@@ -108,6 +130,8 @@ export type ErrorCode =
   | "newerSettings"
   /** The installation failed and could not be undone completely. */
   | "setupBroken"
+  | "serviceBeingRemoved"
+  | "setupFileChanged"
   | "other";
 
 /** What a rejected promise carries. */
@@ -149,13 +173,20 @@ export interface Backend {
   setStartWithWindows(on: boolean): Promise<State>;
 
   /** Adds a TV, or connects again to a known one when `id` is given. */
-  pairTv(tv: { id: string | null; address: string; passphrase: string }): Promise<State>;
+  pairTv(tv: { id: string | null; address: string; passphrase: string; acceptKey: string | null }): Promise<Paired>;
+  /** A pairing that is still running is not saved. */
+  cancelPairing(): Promise<void>;
   saveTv(id: string, options: TvOptions): Promise<State>;
   installOnTv(id: string, progress: (progress: Progress<TvStep>) => void): Promise<State>;
   removeTv(id: string, removeApp: boolean): Promise<State>;
 
   startService(): Promise<void>;
   openLogs(): Promise<void>;
+  /**
+   * Passes every key of the PC keyboard to `listener` and nowhere else, also Windows key and Print Screen, until the
+   * returned function is called.
+   */
+  recordKeys(listener: (event: KeyEvent) => void): Promise<() => Promise<void>>;
   openLicences(): Promise<void>;
   openLink(link: Link): Promise<void>;
   uninstall(): Promise<void>;

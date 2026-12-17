@@ -4,7 +4,7 @@
 
 use std::{fs, path::PathBuf, thread, time::Duration};
 
-use mrb_host::{quit, setup, NAME};
+use mrb_host::{log, quit, setup, NAME};
 use tauri::{
     webview::{Color, ScrollBarStyle},
     App, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -24,20 +24,27 @@ pub struct Window {
     pub size: (f64, f64),
     pub smallest: (f64, f64),
     pub resizable: bool,
+    /// Name with which other processes can bring this window to the front, see [`shell::listen_for_show`].
+    pub show_request: Option<&'static str>,
 }
+
+pub const SETTINGS_SHOW: &str = "ShowSettings";
 
 pub const SETTINGS: Window = Window {
     class: "MagicRemoteBridgeSettings",
     size: (640.0, 800.0),
     smallest: (360.0, 360.0),
     resizable: true,
+    show_request: Some(SETTINGS_SHOW),
 };
 
+/// On a small screen with strong scaling, Windows makes it smaller and the page scrolls.
 pub const SETUP: Window = Window {
     class: "MagicRemoteBridgeSetup",
     size: (480.0, 520.0),
-    smallest: (480.0, 520.0),
-    resizable: false,
+    smallest: (320.0, 320.0),
+    resizable: true,
+    show_request: None,
 };
 
 /// Shows the window until it is closed.
@@ -63,7 +70,11 @@ pub fn run(window: &'static Window, start: Start) -> i32 {
         .setup(move |app| Ok(build(app, window, folder)?))
         .build(tauri::generate_context!());
     match app {
-        Ok(app) => app.run_return(|_, _| {}),
+        Ok(app) => {
+            let code = app.run_return(|_, _| {});
+            commands::remove_copies();
+            code
+        }
         Err(error) => {
             dialogs::fail(texts().error_title, &error.to_string());
             1
@@ -97,9 +108,27 @@ fn build(app: &mut App, window: &Window, profile: PathBuf) -> tauri::Result<()> 
         _ => Color(0xF3, 0xF3, 0xF3, 0xFF),
     };
     created.set_background_color(Some(background))?;
+    if let Some(name) = window.show_request {
+        let shown = created.clone();
+        let listening = shell::listen_for_show(name, move || {
+            // The window may be closing meanwhile.
+            let _ = shown.unminimize();
+            show(&shown);
+            let _ = shown.set_focus();
+        });
+        if !listening {
+            log::warn(
+                "Another program has taken the name that brings the settings window to the front",
+            );
+        }
+    }
     let handle = app.handle().clone();
     // Without this the setup closes the window the hard way, which works too.
-    let _ = quit::on_request(move || handle.exit(0));
+    if let Err(error) = quit::on_request(move || handle.exit(0)) {
+        log::warn(&format!(
+            "The window cannot be closed by the setup: {error}"
+        ));
+    }
     thread::spawn(move || {
         thread::sleep(SHOW_LATEST);
         show(&created);

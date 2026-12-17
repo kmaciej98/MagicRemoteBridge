@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { render } from "preact";
-import type { Backend } from "./backend";
-import { Ui } from "./components";
+import { toFailure, type Backend } from "./backend";
+import { FailureMessage, Ui } from "./components";
 import { Settings } from "./settings";
 import { Setup } from "./setup";
 import "./style.css";
@@ -23,13 +23,27 @@ if (!import.meta.env.DEV) {
 }
 
 const backend = await chooseBackend();
-const start = await backend.start();
-document.documentElement.lang = start.language;
-
-render(
-  <Ui.Provider value={{ t: texts[start.language], backend }}>
-    {start.mode === "setup" ? <Setup start={start} /> : <Settings version={start.version} />}
-  </Ui.Provider>,
-  document.body,
-);
-void backend.ready();
+try {
+  const start = await backend.start();
+  document.documentElement.lang = start.language;
+  render(
+    <Ui.Provider value={{ t: texts[start.language], backend }}>
+      {start.mode === "setup" ? <Setup start={start} /> : <Settings version={start.version} />}
+    </Ui.Provider>,
+    document.body,
+  );
+} catch (error) {
+  // Without the program's answer the browser knows the language best.
+  const language = navigator.language.startsWith("pl") ? "pl" : "en";
+  document.documentElement.lang = language;
+  render(
+    <Ui.Provider value={{ t: texts[language], backend }}>
+      <main>
+        <FailureMessage failure={toFailure(error)} />
+      </main>
+    </Ui.Provider>,
+    document.body,
+  );
+}
+// The window appears in any case: a hidden window would look as if nothing had happened.
+void backend.ready().catch(() => {});

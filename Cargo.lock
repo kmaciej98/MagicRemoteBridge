@@ -2009,6 +2009,7 @@ name = "magic-remote-bridge"
 version = "1.0.0"
 dependencies = [
  "mrb-host",
+ "mrb-link",
  "mrb-tv",
  "serde",
  "tauri",

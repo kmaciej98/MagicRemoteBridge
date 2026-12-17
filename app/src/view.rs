@@ -42,12 +42,14 @@ pub struct State {
     start_with_windows: bool,
     tvs: Vec<Tv>,
     adapters: Vec<AdapterView>,
+    /// Ports that the TV cannot connect to, from the list in mrb-link, so that the page has the same.
+    blocked_ports: &'static [u16],
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    port: u16,
+    pub port: u16,
     adapter: Option<String>,
     smoothing: u8,
     keep_cursor: bool,
@@ -56,6 +58,7 @@ pub struct Settings {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tv {
     id: String,
     name: String,
@@ -63,6 +66,8 @@ pub struct Tv {
     options: TvOptions,
     installed: bool,
     outdated: Vec<Outdated>,
+    /// Fingerprint of the key with which the TV identified itself when it was paired.
+    host_key: Option<String>,
 }
 
 /// Settings that are fixed inside the app on the TV.
@@ -104,6 +109,7 @@ impl State {
             start_with_windows,
             tvs: config.tvs.iter().map(|tv| Tv::of(tv, config)).collect(),
             adapters: adapters(net::adapters()),
+            blocked_ports: mrb_link::BROWSER_BLOCKED_PORTS,
         }
     }
 }
@@ -150,6 +156,7 @@ impl Tv {
             },
             installed: tv.installed.is_some(),
             outdated: outdated(tv, config.port, &addresses),
+            host_key: tv.ssh_host_key.clone(),
         }
     }
 }

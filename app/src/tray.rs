@@ -9,7 +9,7 @@ use std::{
 };
 
 use mrb_host::{
-    quit, service, setup,
+    log, quit, service,
     status::{self, ServiceState},
 };
 use tauri::{
@@ -104,7 +104,9 @@ pub fn run() -> tauri::Result<()> {
             thread::spawn(move || watch(&tray, state));
             let handle = app.handle().clone();
             // Without this the setup closes the tray the hard way, which works too.
-            let _ = quit::on_request(move || handle.exit(0));
+            if let Err(error) = quit::on_request(move || handle.exit(0)) {
+                log::warn(&format!("The tray cannot be closed by the setup: {error}"));
+            }
             Ok(())
         })
         .build(tauri::generate_context!())?;
@@ -154,13 +156,13 @@ fn on_click(_: &TrayIcon, event: TrayIconEvent) {
 
 fn open_settings() {
     static ASKING: AtomicBool = AtomicBool::new(false);
-    // Without administrator rights a minimised settings window cannot be restored from here, but its new instance can.
-    if shell::show_window(window::SETTINGS.class) || ASKING.swap(true, Ordering::Relaxed) {
+    // An open settings window comes to the front by itself when asked.
+    if shell::ask_to_show(window::SETTINGS_SHOW) || ASKING.swap(true, Ordering::Relaxed) {
         return;
     }
     // Windows asks for permission, which blocks for as long as the user thinks about it.
     thread::spawn(|| {
-        if let Err(error) = setup::relaunch_elevated(&["--settings"]) {
+        if let Err(error) = shell::relaunch_elevated(&["--settings"]) {
             dialogs::fail(texts().error_title, &error.to_string());
         }
         ASKING.store(false, Ordering::Relaxed);

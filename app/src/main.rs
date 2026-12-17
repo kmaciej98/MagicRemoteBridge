@@ -7,6 +7,7 @@
 mod commands;
 mod dialogs;
 mod failure;
+mod keyboard;
 mod shell;
 mod texts;
 mod tray;
@@ -16,7 +17,11 @@ mod window;
 
 use std::{env, fmt::Display, process::ExitCode};
 
-use mrb_host::{agent, service, setup, user_task, VERSION};
+use mrb_host::{
+    agent, service, setup,
+    status::{self, ServiceState},
+    user_task, VERSION,
+};
 
 use crate::{
     shell::Instance,
@@ -69,10 +74,23 @@ impl Command {
 
 fn main() -> ExitCode {
     mrb_host::harden_process();
-    let arguments: Vec<_> = env::args_os()
+    // The folder the program was started in may be a removable drive, or one that the uninstallation deletes.
+    shell::leave_start_folder();
+    let mut arguments: Vec<_> = env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    let relaunched = arguments.last().is_some_and(|last| last == shell::ELEVATED);
+    if relaunched {
+        arguments.pop();
+    }
+    if relaunched && !setup::is_elevated() {
+        // Windows started it without the rights, for example for a standard user with UAC turned off. Asking again
+        // would only repeat that.
+        let t = texts();
+        dialogs::fail(t.not_elevated_title, t.not_elevated_text);
+        return ExitCode::FAILURE;
+    }
     let code = match Command::parse(&arguments) {
         // These three run without a user interface. What goes wrong is in their log.
         Some(Command::Service) => quietly(service::run()),
@@ -93,7 +111,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Open) => open(),
         Some(Command::Tray) => loudly(tray::run()),
-        Some(Command::Settings) => elevated(&["--settings"], settings_window),
+        Some(Command::Settings) => settings(),
         None => 2,
     };
     // Windows programs report success as 0 and everything else as they like.
@@ -117,16 +135,18 @@ fn elevated(arguments: &[&str], action: impl FnOnce() -> i32) -> i32 {
         return action();
     }
     // If the user refuses, there is nothing more to say.
-    loudly(setup::relaunch_elevated(arguments).map(drop))
+    loudly(shell::relaunch_elevated(arguments).map(drop))
 }
 
 fn open() -> i32 {
+    // Without the service the installation is broken, and the setup window repairs it.
+    let service = status::read().service != ServiceState::NotInstalled;
     match setup::installed() {
-        Some(installed) if installed.version == VERSION => {
+        Some(installed) if installed.version == VERSION && service => {
             // It does nothing if it already runs.
             let tray = shell::start(&installed.path, &["--tray"]);
             let settings = if installed.is_this_program() {
-                return loudly(tray).max(elevated(&["--settings"], settings_window));
+                return loudly(tray).max(settings());
             } else {
                 // A setup file of the version that is already installed: the installed one takes over.
                 shell::start(&installed.path, &["--settings"])
@@ -135,6 +155,14 @@ fn open() -> i32 {
         }
         _ => setup_window(false),
     }
+}
+
+/// An open settings window only comes to the front, without asking for rights again.
+fn settings() -> i32 {
+    if !setup::is_elevated() && shell::ask_to_show(window::SETTINGS_SHOW) {
+        return 0;
+    }
+    elevated(&["--settings"], settings_window)
 }
 
 fn settings_window() -> i32 {

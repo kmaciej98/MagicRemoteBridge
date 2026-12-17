@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "vitest";
-import type { State } from "./backend";
+import { isUsablePort, type State } from "./backend";
 import { combinationName, keyCode, ordered } from "./keys";
 import { isIpv4 } from "./pair";
 import { SaveQueue } from "./saving";
 import { texts } from "./texts";
 import { compareVersions } from "./version";
+
+test("ports that the browser of the TV blocks are refused", () => {
+  const blocked = [6000, 6667, 10080];
+  for (const port of [41230, 1024, 65535, 8080]) expect(isUsablePort(port, blocked)).toBe(true);
+  for (const port of [80, 1023, 6000, 6667, 10080, 65536, 41230.5]) expect(isUsablePort(port, blocked)).toBe(false);
+});
 
 test("versions are compared as numbers", () => {
   expect(compareVersions("1.9.0", "1.10.0")).toBeLessThan(0);

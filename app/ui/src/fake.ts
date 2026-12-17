@@ -6,6 +6,7 @@
 //   &lang=pl                  language, otherwise the browser's
 //   &error=unreachable        every action on the TV fails with this code; setup fails too
 //   &freeze                   installations stop half way, to look at the progress
+//   &fail=start|state|status  that call fails
 
 import type {
   Action,
@@ -21,6 +22,7 @@ import type {
   Tv,
   TvStep,
 } from "./backend";
+import { keyCode } from "./keys";
 
 const VERSION = "1.0.0";
 
@@ -55,6 +57,7 @@ const tv = (change: Partial<Tv> = {}): Tv => ({
   options: { hdmiInput: 3, longPressMs: 800, directHdmi: true, extendDevMode: true },
   installed: true,
   outdated: [],
+  hostKey: "SHA256:q8Vh0rP7m2yXc4LkT9wBn1sZaE5uJ3dGfH6iK0oQpR4",
   ...change,
 });
 
@@ -63,6 +66,8 @@ interface Scene {
   status?: Partial<Status>;
   adapter?: string;
   bindings?: Record<ButtonId, Action>;
+  /** Pairing a known TV again finds another key. */
+  keyChanged?: boolean;
   /** The settings cannot be read. */
   broken?: Failure["code"];
   setup?: { installed: string | null; installNow?: boolean; refused?: boolean };
@@ -85,6 +90,8 @@ const SCENES: Record<string, Scene> = {
   "other-users": {
     status: { problem: { type: "other_users_logged_on" }, connected: [{ id: "tv-1", name: "LG OLED55C1" }] },
   },
+  "bad-config": { status: { problem: { type: "bad_config", reason: "line 3, column 1" } } },
+  "key-changed": { keyChanged: true },
   "bad-settings": { broken: "badSettings" },
   "newer-settings": { broken: "newerSettings" },
   stopped: { status: { service: "stopped" } },
@@ -132,13 +139,20 @@ export function createFake(query: URLSearchParams): Backend {
     defaultBindings,
     startWithWindows: true,
     tvs: scene.tvs ?? [tv()],
+    // The program sends the list from crates/link/src/ports.rs. These are the ones above 1023.
+    blockedPorts: [
+      1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    ],
     adapters: [
       { id: "ethernet", name: "Ethernet", address: "192.168.1.10" },
       { id: "wifi", name: "Wi-Fi", address: "192.168.1.11" },
     ],
   };
   let broken = scene.broken;
+  let cancelled = false;
+  const fail = query.get("fail");
   const answer = () => {
+    if (fail === "state") throw { code: "other", detail: "the settings cannot be opened (os error 5)" } satisfies Failure;
     if (broken) throw { code: broken, detail: "line 12, column 3" } satisfies Failure;
     return structuredClone(state);
   };
@@ -170,10 +184,16 @@ export function createFake(query: URLSearchParams): Backend {
   };
 
   return {
-    start: async () => start,
+    start: async () => {
+      if (fail === "start") throw { code: "other", detail: "the program does not answer" } satisfies Failure;
+      return start;
+    },
     ready: async () => {},
     state: async () => answer(),
-    status: async () => structuredClone(status),
+    status: async () => {
+      if (fail === "status") throw { code: "other", detail: "the status cannot be read" } satisfies Failure;
+      return structuredClone(status);
+    },
 
     saveSettings: async (settings) => {
       if (settings.port !== state.settings.port) state.tvs.forEach((known) => markOutdated(known, "port"));
@@ -191,12 +211,22 @@ export function createFake(query: URLSearchParams): Backend {
       return answer();
     },
 
-    pairTv: async ({ id, address }) => {
+    pairTv: async ({ id, address, acceptKey }) => {
+      cancelled = false;
       await wait(1200);
       failIfAsked();
-      if (id) find(id).address = address;
+      if (cancelled) throw { code: "other", detail: "cancelled" } satisfies Failure;
+      const known = id ? find(id) : state.tvs.find((other) => other.address === address);
+      const now = "SHA256:Zx41mN0pQ8rS2tU6vW9yA3bC5dE7fG1hJ4kL6mN8oP0";
+      if (known && scene.keyChanged && acceptKey !== now) {
+        return { keyChanged: { before: known.hostKey ?? "", now } };
+      }
+      if (known) Object.assign(known, { address, hostKey: acceptKey ?? known.hostKey });
       else state.tvs.push(tv({ id: `tv-${state.tvs.length + 1}`, address, installed: false }));
-      return answer();
+      return { state: answer() };
+    },
+    cancelPairing: async () => {
+      cancelled = true;
     },
     saveTv: async (id, options) => {
       const known = find(id);
@@ -224,6 +254,22 @@ export function createFake(query: URLSearchParams): Backend {
       status.service = "running";
     },
     openLogs: async () => console.info("Open the log"),
+    // The browser cannot see the Windows key or Print Screen. The program can.
+    recordKeys: async (listener) => {
+      const handle = (down: boolean) => (event: KeyboardEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const key = keyCode(event);
+        if (key !== null) listener({ key, down });
+      };
+      const [down, up] = [handle(true), handle(false)];
+      window.addEventListener("keydown", down, true);
+      window.addEventListener("keyup", up, true);
+      return async () => {
+        window.removeEventListener("keydown", down, true);
+        window.removeEventListener("keyup", up, true);
+      };
+    },
     openLicences: async () => console.info("Open the licences"),
     openLink: async (link) => console.info("Open the link", link),
     uninstall: async () => console.info("Uninstall"),

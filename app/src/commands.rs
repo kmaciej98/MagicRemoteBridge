@@ -6,14 +6,18 @@ use std::{
     fs,
     io::Write,
     net::Ipv4Addr,
-    sync::{Mutex, MutexGuard, PoisonError},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard, PoisonError,
+    },
     thread,
     time::Duration,
 };
 
 use mrb_host::{
-    config::{Config, TvConfig},
-    net, paths, service,
+    config::{self, Config, TvConfig},
+    log, net, paths, service,
     setup::{self, Step},
     status::{self, Status},
     VERSION,
@@ -27,6 +31,7 @@ use tauri::{ipc::Channel, AppHandle, Builder, Manager, State as Managed, Webview
 
 use crate::{
     failure::{Code, Failure},
+    keyboard::{self, KeyEvent},
     shell,
     view::{Settings, Start, State, TvOptions},
     window,
@@ -41,6 +46,8 @@ pub struct Context {
     start: Start,
     /// Held while the settings are read, changed and written. The page can ask for several things at once.
     settings: Mutex<()>,
+    /// Counts the pairings and their cancellations, so that one which was cancelled can tell.
+    pairing: AtomicU64,
 }
 
 impl Context {
@@ -48,6 +55,7 @@ impl Context {
         Self {
             start,
             settings: Mutex::new(()),
+            pairing: AtomicU64::new(0),
         }
     }
 
@@ -71,7 +79,11 @@ impl Context {
 
 fn save(config: &Config) -> Answer<()> {
     config.save()?;
-    Ok(service::reload()?)
+    match service::reload() {
+        // It reads the settings again when it starts.
+        Err(mrb_host::Error::ServiceStopping) => Ok(()),
+        result => Ok(result?),
+    }
 }
 
 fn view(config: &Config) -> State {
@@ -96,6 +108,9 @@ pub fn register(builder: Builder<Wry>) -> Builder<Wry> {
         reset_settings,
         set_start_with_windows,
         pair_tv,
+        cancel_pairing,
+        record_keys,
+        stop_recording,
         save_tv,
         install_on_tv,
         remove_tv,
@@ -133,6 +148,12 @@ fn status() -> Status {
 
 #[tauri::command(async)]
 fn save_settings(context: Managed<Context>, settings: Settings) -> Answer<State> {
+    if !config::is_usable_port(settings.port) {
+        return Err(Failure::other(format!(
+            "port {} cannot be used",
+            settings.port
+        )));
+    }
     context.change(|config| {
         settings.apply_to(config);
         Ok(())
@@ -153,47 +174,101 @@ fn set_start_with_windows(context: Managed<Context>, on: bool) -> Answer<State> 
     state(context)
 }
 
-/// Adds a TV, or updates the access to the one with `id`.
+/// The answer to [`pair_tv`].
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Paired {
+    State(State),
+    /// The TV identifies itself with another key than before. Nothing was saved.
+    KeyChanged {
+        before: String,
+        now: String,
+    },
+}
+
+/// Adds a TV, or updates the access to the one with `id`. A TV that is known by another key is saved only if the user
+/// has seen the new key and confirmed it as `accept_key`.
 #[tauri::command(async)]
 fn pair_tv(
     context: Managed<Context>,
     id: Option<String>,
     address: Ipv4Addr,
     passphrase: String,
-) -> Answer<State> {
+    accept_key: Option<String>,
+) -> Answer<Paired> {
+    let attempt = context.pairing.fetch_add(1, Ordering::SeqCst) + 1;
     let private_key = fetch_private_key(address.into())?;
-    let known = TvConfig::new(address);
+    let new = TvConfig::new(address);
     let access = TvAccess {
         address: address.into(),
-        port: known.ssh_port,
-        user: known.ssh_user.clone(),
+        port: new.ssh_port,
+        user: new.ssh_user.clone(),
         private_key,
-        passphrase,
+        passphrase: passphrase.trim().to_owned(),
         // The user has just read the passphrase from this TV, so this is the moment to learn its identity.
         host_key: None,
     };
     let connection = TvConnection::open(&access)?;
     let name = connection.info()?.name();
     let host_key = connection.host_key().to_owned();
+    // The same TV entered a second time is still one TV.
+    let is_it = |tv: &TvConfig| match &id {
+        Some(id) => tv.id == *id,
+        None => tv.address == address,
+    };
 
-    context.change(|config| {
-        // The same TV entered a second time is still one TV.
-        let position = config.tvs.iter().position(|tv| match &id {
-            Some(id) => tv.id == *id,
-            None => tv.address == address,
-        });
-        let index = position.unwrap_or_else(|| {
-            config.tvs.push(known);
-            config.tvs.len() - 1
-        });
-        let tv = &mut config.tvs[index];
-        tv.address = address;
-        tv.name = name;
-        tv.ssh_host_key = Some(host_key);
-        tv.ssh_private_key = access.private_key.clone().into();
-        tv.ssh_passphrase = access.passphrase.clone().into();
-        Ok(())
-    })
+    let before = {
+        let _lock = context.lock();
+        let config = Config::load()?;
+        config
+            .tvs
+            .iter()
+            .find(|tv| is_it(tv))
+            .and_then(|tv| tv.ssh_host_key.clone())
+    };
+    if let Some(before) = before.filter(|before| *before != host_key) {
+        if accept_key.as_deref() != Some(&host_key) {
+            return Ok(Paired::KeyChanged {
+                before,
+                now: host_key,
+            });
+        }
+    }
+    if context.pairing.load(Ordering::SeqCst) != attempt {
+        return Err(Failure::other("the pairing was cancelled"));
+    }
+
+    context
+        .change(|config| {
+            let index = config.tvs.iter().position(is_it).unwrap_or_else(|| {
+                config.tvs.push(new);
+                config.tvs.len() - 1
+            });
+            let tv = &mut config.tvs[index];
+            tv.address = address;
+            tv.name = name;
+            tv.ssh_host_key = Some(host_key);
+            tv.ssh_private_key = access.private_key.clone().into();
+            tv.ssh_passphrase = access.passphrase.clone().into();
+            Ok(())
+        })
+        .map(Paired::State)
+}
+
+/// Whatever the running pairing finds out, it is not saved.
+#[tauri::command(async)]
+fn cancel_pairing(context: Managed<Context>) {
+    context.pairing.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tauri::command(async)]
+fn record_keys(window: WebviewWindow, events: Channel<KeyEvent>) -> Answer<()> {
+    keyboard::record(&window, events).map_err(Failure::other)
+}
+
+#[tauri::command(async)]
+fn stop_recording() {
+    keyboard::stop();
 }
 
 #[tauri::command(async)]
@@ -275,8 +350,16 @@ fn install_on_tv(
     report(TvStep::Finishing, None);
     // The app is installed now. Without an entry in the list of inputs it is still among the apps, and the user can open
     // it without our help.
-    let _ = connection.add_input(mrb_host::NAME, &computer_name());
-    let _ = connection.launch(APP_ID);
+    if let Err(error) = connection.add_input(mrb_host::NAME, &computer_name()) {
+        log::warn(&format!(
+            "The TV did not add the app to its inputs: {error}"
+        ));
+    }
+    if let Err(error) = connection.launch(APP_ID) {
+        log::warn(&format!(
+            "The TV did not open the app after installing it: {error}"
+        ));
+    }
 
     context.change(|config| {
         // As it was when the package was built: if something was changed meanwhile, it shows up as outdated.
@@ -305,7 +388,11 @@ fn remove_tv(context: Managed<Context>, id: String, remove_app: bool) -> Answer<
         };
         let connection = connect(&tv)?;
         // There is no entry if the TV did not accept it.
-        let _ = connection.remove_input();
+        if let Err(error) = connection.remove_input() {
+            log::warn(&format!(
+                "The TV did not remove the app from its inputs: {error}"
+            ));
+        }
         // The user may have removed the app on the TV.
         if connection.apps()?.iter().any(|app| app.id == APP_ID) {
             connection.remove(APP_ID)?;
@@ -353,6 +440,21 @@ fn open_licences() -> Answer<()> {
     show_text(TEXTS.join("\n\n").as_bytes())
 }
 
+/// The copies that [`show_text`] made. They hold nothing secret, but they should not stay behind.
+static COPIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Called when the window has closed. An editor has read the files by then.
+pub fn remove_copies() {
+    for copy in COPIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .drain(..)
+    {
+        // A copy that is still open stays, in the temporary folder of the user.
+        let _ = fs::remove_file(copy);
+    }
+}
+
 /// Opens a text in the user's editor.
 fn show_text(text: &[u8]) -> Answer<()> {
     let name = format!("MagicRemoteBridge-{:016x}.txt", shell::random());
@@ -361,6 +463,10 @@ fn show_text(text: &[u8]) -> Answer<()> {
     fs::File::create_new(&file)
         .and_then(|mut target| target.write_all(text))
         .map_err(Failure::other)?;
+    COPIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(file.clone());
     shell::open(&file.to_string_lossy()).map_err(Failure::other)
 }
 
@@ -393,7 +499,7 @@ fn uninstall(app: AppHandle) -> Answer<()> {
 fn install(window: WebviewWindow, progress: Channel<Step>) -> Answer<bool> {
     let app = window.app_handle();
     if !setup::is_elevated() {
-        let allowed = setup::relaunch_elevated(&["--install"])?;
+        let allowed = shell::relaunch_elevated(&["--install"])?;
         if allowed {
             // The new process shows its own window. Closing this one takes a moment, so it is hidden first.
             let _ = window.hide();

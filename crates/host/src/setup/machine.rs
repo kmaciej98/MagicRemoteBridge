@@ -236,7 +236,11 @@ impl Machine for ThisPc {
         self.delete_leftovers();
         match fs::remove_dir(&self.folder) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                Err(e).context("removing the program folder")
+                // Empty, but some program has it as its current folder. Windows removes it at the next start only if it is
+                // still empty, so a new installation in the meantime is safe.
+                log::warning!("The program folder is removed when Windows starts again: {e}");
+                delete_at_restart(&self.folder);
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -310,7 +314,8 @@ fn delete_when_possible(cmd: &Path, ping: &Path, file: &Path) -> String {
     )
 }
 
-/// Only for names that are never used again: a program installed in the meantime must not be deleted.
+/// Only for names that are never used again, or for folders, which Windows removes only if they are empty: a program
+/// installed in the meantime must not be deleted.
 fn delete_at_restart(path: &Path) {
     // SAFETY: The path is valid for the call, no target means deletion.
     if let Err(e) = unsafe {

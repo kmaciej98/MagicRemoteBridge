@@ -17,6 +17,7 @@ use windows::{
     Win32::System::{
         EventLog::{
             DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
+            EVENTLOG_WARNING_TYPE, REPORT_EVENT_TYPE,
         },
         SystemInformation::GetLocalTime,
     },
@@ -90,6 +91,16 @@ fn write_to(log: &mut Option<Log>, level: Level, text: fmt::Arguments) {
     }
 }
 
+/// For the windows of the program, which have no log of their own: a warning in the log of this process if it has one,
+/// otherwise in the Windows event log, which every user may write to. Never pass secrets or typed text.
+pub fn warn(text: &str) {
+    let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    match &mut *log {
+        None => report_event_as(EVENTLOG_WARNING_TYPE, text),
+        log => write_to(log, Level::Warning, format_args!("{text}")),
+    }
+}
+
 /// From now on a panic is logged before the process ends.
 pub fn log_panics() {
     std::panic::set_hook(Box::new(|panic| {
@@ -123,6 +134,10 @@ fn line(level: Level, text: fmt::Arguments) -> String {
 }
 
 fn report_event(text: &str) {
+    report_event_as(EVENTLOG_ERROR_TYPE, text);
+}
+
+fn report_event_as(kind: REPORT_EVENT_TYPE, text: &str) {
     let (source, text) = (win::wide(NAME), win::wide(text));
     // SAFETY: The name is valid for the call.
     let Ok(log) = (unsafe { RegisterEventSourceW(None, &source) }) else {
@@ -132,7 +147,7 @@ fn report_event(text: &str) {
     unsafe {
         let _ = ReportEventW(
             log,
-            EVENTLOG_ERROR_TYPE,
+            kind,
             0,
             EVENT_ID,
             None,
