@@ -166,21 +166,28 @@ fn decode_key(pem: &str, passphrase: &str) -> Result<PrivateKey, TvError> {
     decode_secret_key(pem, Some(passphrase)).map_err(|_| TvError::WrongPassphrase)
 }
 
-/// The secure algorithms first, and behind them the ones that the SSH server of the TV has. It is OpenSSH 6.1 on webOS 6.
+/// The algorithms of the library, and the ones that the SSH server of the TV has. It is OpenSSH 6.1 on webOS 6.
 fn algorithms() -> Preferred {
     let default = Preferred::DEFAULT;
-    let old_kex = [
+    // The order decides. The TV needs more than 15 seconds for a large finite-field group, and no time for a curve.
+    let mut kex = vec![
         kex::ECDH_SHA2_NISTP256,
         kex::ECDH_SHA2_NISTP384,
         kex::ECDH_SHA2_NISTP521,
-        kex::DH_GEX_SHA256,
-        kex::DH_G14_SHA1,
     ];
-    let old_kex = old_kex
+    let (groups, others): (Vec<_>, Vec<_>) =
+        default.kex.iter().partition(|name| is_finite_field(name));
+    for name in others
         .into_iter()
-        .filter(|name| !default.kex.contains(name));
+        .chain(groups)
+        .chain([kex::DH_GEX_SHA256, kex::DH_G14_SHA1])
+    {
+        if !kex.contains(&name) {
+            kex.push(name);
+        }
+    }
     Preferred {
-        kex: Cow::Owned(default.kex.iter().copied().chain(old_kex).collect()),
+        kex: Cow::Owned(kex),
         mac: Cow::Owned(
             default
                 .mac
@@ -191,6 +198,10 @@ fn algorithms() -> Preferred {
         ),
         ..default
     }
+}
+
+fn is_finite_field(name: &kex::Name) -> bool {
+    name.as_ref().starts_with("diffie-hellman-")
 }
 
 /// Compares the key of the TV with the one from the pairing.
@@ -216,5 +227,23 @@ impl client::Handler for HostKeyCheck {
         }
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_order_loses_nothing() {
+        let kex = algorithms().kex;
+        assert!(Preferred::DEFAULT.kex.iter().all(|name| kex.contains(name)));
+        for (i, name) in kex.iter().enumerate() {
+            assert!(!kex[..i].contains(name), "{name:?} is there twice");
+            assert!(
+                i == 0 || is_finite_field(name) >= is_finite_field(&kex[i - 1]),
+                "{name:?}"
+            );
+        }
     }
 }

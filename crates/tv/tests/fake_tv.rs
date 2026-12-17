@@ -5,8 +5,10 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, TcpListener},
+    io::{self, Read, Write},
+    net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream},
     sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -51,13 +53,13 @@ struct FakeTv {
 impl FakeTv {
     fn start() -> Self {
         Self::start_with(
-            kex::ECDH_SHA2_NISTP256,
+            &[kex::ECDH_SHA2_NISTP256],
             cipher::AES_128_CTR,
             mac::HMAC_SHA256,
         )
     }
 
-    fn start_with(kex: kex::Name, cipher: cipher::Name, mac: mac::Name) -> Self {
+    fn start_with(kex: &[kex::Name], cipher: cipher::Name, mac: mac::Name) -> Self {
         let runtime = Runtime::new().unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -65,7 +67,7 @@ impl FakeTv {
         let config = Arc::new(server::Config {
             keys: vec![decode_secret_key(HOST_KEY, None).unwrap()],
             preferred: Preferred {
-                kex: Cow::Owned(vec![kex]),
+                kex: Cow::Owned(kex.to_vec()),
                 key: Cow::Owned(vec![Algorithm::Rsa { hash: None }]),
                 cipher: Cow::Owned(vec![cipher]),
                 mac: Cow::Owned(vec![mac]),
@@ -334,14 +336,14 @@ fn every_algorithm_of_the_tv_works() {
         kex::DH_GEX_SHA256,
         kex::DH_G14_SHA1,
     ] {
-        let tv = FakeTv::start_with(kex, cipher::AES_256_CTR, mac::HMAC_SHA1);
+        let tv = FakeTv::start_with(&[kex], cipher::AES_256_CTR, mac::HMAC_SHA1);
         assert_eq!(tv.connect().info().unwrap().sdk_version, "6.5.0");
     }
     for (cipher, mac) in [
         (cipher::AES_128_CTR, mac::HMAC_SHA256),
         (cipher::AES_192_CTR, mac::HMAC_SHA512),
     ] {
-        let tv = FakeTv::start_with(kex::ECDH_SHA2_NISTP256, cipher, mac);
+        let tv = FakeTv::start_with(&[kex::ECDH_SHA2_NISTP256], cipher, mac);
         assert_eq!(tv.connect().info().unwrap().name(), "LG OLED55C15LA");
         // That is, ssh-rsa with SHA-1.
         assert_eq!(
@@ -349,6 +351,77 @@ fn every_algorithm_of_the_tv_works() {
             Some(Algorithm::Rsa { hash: None })
         );
     }
+}
+
+/// Passes one connection on and returns everything that the client sends.
+fn listen_in(port: u16) -> (u16, JoinHandle<Vec<u8>>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let own_port = listener.local_addr().unwrap().port();
+    let relay = thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut server = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let (mut from_server, mut to_client) =
+            (server.try_clone().unwrap(), client.try_clone().unwrap());
+        let back = thread::spawn(move || {
+            let _ = io::copy(&mut from_server, &mut to_client);
+            let _ = to_client.shutdown(Shutdown::Both);
+        });
+        let (mut sent, mut part) = (Vec::new(), [0; 4096]);
+        while let Ok(length @ 1..) = client.read(&mut part) {
+            sent.extend_from_slice(&part[..length]);
+            if server.write_all(&part[..length]).is_err() {
+                break;
+            }
+        }
+        let _ = server.shutdown(Shutdown::Both);
+        back.join().unwrap();
+        sent
+    });
+    (own_port, relay)
+}
+
+/// The TV needs more than 15 seconds for a large finite-field group, and no time for an elliptic curve. The first messages are not
+/// encrypted, so they show what the client has chosen.
+#[test]
+fn a_tv_with_all_algorithms_gets_the_fast_key_exchange() {
+    // The slow ones first, because the order of the TV must not matter.
+    let all = [
+        kex::DH_GEX_SHA256,
+        kex::DH_G14_SHA1,
+        kex::ECDH_SHA2_NISTP521,
+        kex::ECDH_SHA2_NISTP384,
+        kex::ECDH_SHA2_NISTP256,
+    ];
+    let tv = FakeTv::start_with(&all, cipher::AES_128_CTR, mac::HMAC_SHA256);
+    let (port, relay) = listen_in(tv.port);
+    TvConnection::open(&TvAccess {
+        port,
+        ..tv.access()
+    })
+    .unwrap()
+    .info()
+    .unwrap();
+
+    let sent = relay.join().unwrap();
+    let version_end = sent.iter().position(|&b| b == b'\n').unwrap() + 1;
+    // Length of the packet, length of the padding, type of the message, content.
+    let packet = |start: usize| {
+        let length = u32::from_be_bytes(sent[start..start + 4].try_into().unwrap()) as usize;
+        (
+            sent[start + 5],
+            &sent[start + 6..start + 4 + length],
+            start + 4 + length,
+        )
+    };
+    let (kind, _, next) = packet(version_end);
+    assert_eq!(kind, 20, "SSH_MSG_KEXINIT");
+    let (kind, content, _) = packet(next);
+    assert_eq!(kind, 30, "SSH_MSG_KEX_ECDH_INIT");
+    assert_eq!(
+        content[..5],
+        [0, 0, 0, 65, 4],
+        "an uncompressed point of P-256"
+    );
 }
 
 #[test]
