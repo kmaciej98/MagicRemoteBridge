@@ -260,8 +260,15 @@ pub fn is_elevated() -> bool {
         && elevation.TokenIsElevated != 0
 }
 
+/// Another running process of a program file.
+pub struct Found {
+    pub id: u32,
+    /// `None` if it cannot be opened. Then it is not certain that it runs from the same file, only that it has its name.
+    pub process: Option<Process>,
+}
+
 /// The other running processes of a program file, in all sessions.
-pub fn others_running(exe: &Path) -> Result<Vec<Process>> {
+pub fn others_running(exe: &Path) -> Result<Vec<Found>> {
     // SAFETY: Has no requirements.
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.context("listing processes")?;
@@ -283,10 +290,12 @@ pub fn others_running(exe: &Path) -> Result<Vec<Process>> {
             .unwrap_or(entry.szExeFile.len());
         let candidate = OsString::from_wide(&entry.szExeFile[..length]).to_ascii_lowercase();
         if candidate == name && entry.th32ProcessID != std::process::id() {
-            // Those that cannot be opened have just ended or are not ours to close.
-            found.extend(
-                open(entry.th32ProcessID).filter(|p| image(p).is_some_and(|i| same_path(&i, exe))),
-            );
+            let id = entry.th32ProcessID;
+            match open(id) {
+                Some(process)
+                    if !image(raw(&process.handle)).is_some_and(|i| same_path(&i, exe)) => {}
+                process => found.push(Found { id, process }),
+            }
         }
         // SAFETY: As above.
         more = unsafe { Process32NextW(raw(&snapshot), &mut entry) };
@@ -299,7 +308,8 @@ pub fn others_running(exe: &Path) -> Result<Vec<Process>> {
     }
 }
 
-fn open(id: u32) -> Option<Process> {
+/// For waiting and terminating.
+pub fn open(id: u32) -> Option<Process> {
     let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
     // SAFETY: Has no requirements.
     let handle = unsafe { OpenProcess(rights, false, id) }.ok()?;
@@ -310,16 +320,20 @@ fn open(id: u32) -> Option<Process> {
     })
 }
 
-fn image(process: &Process) -> Option<PathBuf> {
+/// The program file of a process. Any handle is safe here: Windows checks it.
+fn image(process: HANDLE) -> Option<PathBuf> {
     let mut buffer = vec![0_u16; 32_768];
     let mut length = buffer.len() as u32;
     let text = PWSTR(buffer.as_mut_ptr());
     // SAFETY: The buffer has `length` characters.
-    unsafe {
-        QueryFullProcessImageNameW(raw(&process.handle), PROCESS_NAME_WIN32, text, &mut length)
-    }
-    .ok()?;
+    unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, text, &mut length) }.ok()?;
     Some(OsString::from_wide(&buffer[..length as usize]).into())
+}
+
+/// The program file of this process, as Windows knows it now.
+pub fn own_image() -> Option<PathBuf> {
+    // SAFETY: Has no requirements and always returns a valid handle.
+    image(unsafe { GetCurrentProcess() })
 }
 
 pub fn same_path(a: &Path, b: &Path) -> bool {
@@ -343,9 +357,10 @@ mod tests {
     fn finds_processes_by_path() {
         let exe = std::env::current_exe().unwrap();
         let others = others_running(&exe).unwrap();
-        assert!(others.iter().all(|p| p.id() != std::process::id()));
+        assert!(others.iter().all(|p| p.id != std::process::id()));
         let this = open(std::process::id()).unwrap();
-        assert!(same_path(&image(&this).unwrap(), &exe));
+        assert!(same_path(&image(raw(this.handle())).unwrap(), &exe));
+        assert!(same_path(&own_image().unwrap(), &exe));
     }
 
     #[test]

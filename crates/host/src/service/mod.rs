@@ -7,6 +7,7 @@ pub(crate) mod director;
 mod idle;
 mod mapping;
 pub(crate) mod power;
+mod pressed;
 pub(crate) mod server;
 
 use std::{
@@ -23,7 +24,7 @@ use std::{
 use windows::{
     core::PWSTR,
     Win32::{
-        Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR},
+        Foundation::{ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, NO_ERROR},
         System::{
             RemoteDesktop::WTSSESSION_NOTIFICATION,
             Services::{
@@ -64,7 +65,7 @@ const CONTROL_START_TRAY: u32 = 129;
 const MAX_EVENTS: usize = 1024;
 /// What Windows should expect at most. Stopping includes giving the user their cursor back.
 const START_HINT: Duration = Duration::from_secs(15);
-const STOP_HINT: Duration = Duration::from_secs(30);
+const STOP_HINT: Duration = Duration::from_secs(20);
 /// Any number but zero, so that Windows starts the service again.
 const EXIT_FAILURE: u32 = 1;
 
@@ -88,7 +89,7 @@ pub fn start() -> Result<()> {
 }
 
 /// Tells the service to read the settings again. Needs administrator rights. Does nothing if the service does not run,
-/// because it reads them when it starts.
+/// because it reads them when it starts, and returns [`Error::ServiceStopping`] if it is stopping, for the same reason.
 pub fn reload() -> Result<()> {
     send(CONTROL_RELOAD)
 }
@@ -105,7 +106,15 @@ fn send(code: u32) -> Result<()> {
     while service.status()?.state == ServiceState::Starting && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
     }
-    service.control(code)
+    if service.status()?.state == ServiceState::Stopping {
+        return Err(Error::ServiceStopping);
+    }
+    match service.control(code) {
+        Err(e) if e.windows_code() == Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL.0) => {
+            Err(Error::ServiceStopping)
+        }
+        result => result,
+    }
 }
 
 /// What Windows knows about this service.
@@ -231,8 +240,12 @@ unsafe extern "system" fn control_handler(
     };
     if let Some(sender) = EVENTS.get() {
         for event in events {
-            // Nobody listens any more when the service is stopping.
-            let _ = sender.send(event);
+            // Windows waits for this function, so only stopping may wait for room. Nobody listens any more when the service is
+            // stopping.
+            let _ = match event {
+                Event::Stop { .. } => sender.send(event).map_err(drop),
+                event => sender.try_send(event).map_err(drop),
+            };
         }
     }
     NO_ERROR.0
@@ -268,6 +281,11 @@ impl Host for ThisPc {
 
     fn active_session(&self) -> Option<u32> {
         process::active_session()
+    }
+
+    fn stops_for_sleep(&self) -> bool {
+        let service = Service::for_query().ok().flatten();
+        service.is_some_and(|s| s.is_automatic().is_ok_and(|automatic| !automatic))
     }
 
     fn start_agent(&mut self, id: AgentId, session: u32) -> Result<Box<dyn AgentHandle>> {

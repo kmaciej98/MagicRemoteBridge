@@ -24,11 +24,13 @@ use windows::{
 };
 
 /// Call this first in `main`. Libraries that are loaded from now on come from the Windows folder only, not from the folder
-/// of the program, which for a downloaded setup is full of other downloads.
+/// of the program, which for a downloaded setup is full of other downloads. A setup with administrator rights also keeps its
+/// own file open, so that nobody can replace it before it is installed.
 pub fn harden_process() {
     // SAFETY: Has no requirements. Fails only for invalid flags.
     let result = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     debug_assert!(result.is_ok());
+    crate::setup::hold_own_file();
 }
 
 /// Null-terminated UTF-16 for the Windows API.

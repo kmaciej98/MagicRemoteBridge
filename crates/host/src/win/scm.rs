@@ -103,7 +103,24 @@ impl Service {
     }
 
     /// Creates the service, or brings an existing one to the same state.
+    /// A service that was just removed stays until the last program that looks at it, such as the Services console, has closed
+    /// it. Until then it can be neither created nor changed.
     pub fn register(exe: &Path, automatic: bool) -> Result<Self> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Self::register_once(exe, automatic) {
+                Err(e) if e.windows_code() == Some(ERROR_SERVICE_MARKED_FOR_DELETE.0) => {
+                    if Instant::now() >= deadline {
+                        return Err(Error::ServiceBeingRemoved);
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn register_once(exe: &Path, automatic: bool) -> Result<Self> {
         // Quoted, because otherwise Windows would try C:\Program.exe first.
         let command = wide(format!("\"{}\" --service", exe.display()));
         let start = start_type(automatic);
@@ -137,6 +154,26 @@ impl Service {
             )
         }
         .context("changing the service")
+    }
+
+    /// Without restarts Windows does not start it again when it is terminated, for example while it is replaced.
+    /// [`Self::register`] brings them back.
+    pub fn disable_restarts(&self) -> Result<()> {
+        // A pointer that is not null with no actions removes all of them. A null pointer would change nothing.
+        let mut none = [SC_ACTION::default()];
+        let failure = SERVICE_FAILURE_ACTIONSW {
+            lpsaActions: none.as_mut_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: This level takes a SERVICE_FAILURE_ACTIONSW, whose array lives until after the call.
+        unsafe {
+            ChangeServiceConfig2W(
+                self.0 .0,
+                SERVICE_CONFIG_FAILURE_ACTIONS,
+                Some(as_void(&failure)),
+            )
+        }
+        .context("stopping the restarts of the service")
     }
 
     fn set_details(&self) -> Result<()> {
@@ -319,37 +356,26 @@ impl Service {
 fn create(command: &HSTRING, start: SERVICE_START_TYPE) -> Result<Handle> {
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
     let none = PCWSTR::null();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        // SAFETY: The handle and all strings are valid for the call.
-        let result = unsafe {
-            CreateServiceW(
-                manager.0,
-                &wide(NAME),
-                &wide(NAME),
-                SERVICE_ALL_ACCESS,
-                SERVICE_WIN32_OWN_PROCESS,
-                start,
-                SERVICE_ERROR_NORMAL,
-                command,
-                none,
-                None,
-                none,
-                &wide("LocalSystem"),
-                none,
-            )
-        };
-        match result {
-            // A service that was just removed stays until the last program that looks at it has closed it.
-            Err(e)
-                if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult()
-                    && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(250));
-            }
-            result => return result.map(Handle).context("creating the service"),
-        }
+    // SAFETY: The handle and all strings are valid for the call.
+    unsafe {
+        CreateServiceW(
+            manager.0,
+            &wide(NAME),
+            &wide(NAME),
+            SERVICE_ALL_ACCESS,
+            SERVICE_WIN32_OWN_PROCESS,
+            start,
+            SERVICE_ERROR_NORMAL,
+            command,
+            none,
+            None,
+            none,
+            &wide("LocalSystem"),
+            none,
+        )
     }
+    .map(Handle)
+    .context("creating the service")
 }
 
 fn start_type(automatic: bool) -> SERVICE_START_TYPE {

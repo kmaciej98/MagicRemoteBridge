@@ -4,12 +4,15 @@
 
 use std::thread;
 
-use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+use windows::Win32::{
+    Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+    System::Threading::{CreateEventW, OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+};
 
 use crate::{
     error::Context,
     win::{own, raw, security::SecurityDescriptor, sync::wait_any, wide},
-    Result, NAME,
+    Error, Result, NAME,
 };
 
 /// The setup runs as administrator, maybe of another account.
@@ -18,13 +21,25 @@ const RIGHTS: &str = "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)";
 /// Calls `quit` in another thread when this process should end. Whoever does not call this, or does not end within a few
 /// seconds after it, gets terminated.
 pub fn on_request(quit: impl FnOnce() + Send + 'static) -> Result<()> {
+    listen(&event_name(std::process::id()), quit)
+}
+
+fn listen(name: &str, quit: impl FnOnce() + Send + 'static) -> Result<()> {
     let descriptor = SecurityDescriptor::parse(RIGHTS)?;
-    let name = wide(event_name(std::process::id()));
+    let name = wide(name);
     // SAFETY: The name and the attributes are valid for the call.
     let event = unsafe { CreateEventW(Some(&descriptor.attributes()), true, false, &name) }
         .context("preparing to be closed by the setup")?;
+    // SAFETY: Has no requirements. Tells whether the event existed already, which CreateEventW does not change on success.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     // SAFETY: The handle is new and nobody else has it.
     let event = unsafe { own(event) };
+    if existed {
+        // Made by somebody else, who could make this process end whenever they like.
+        return Err(Error::Other(
+            "somebody else has prepared to close this program".into(),
+        ));
+    }
     thread::Builder::new()
         .name("quit".into())
         .spawn(move || {
@@ -67,5 +82,12 @@ mod tests {
         assert!(request(std::process::id()));
         receiver.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!request(0));
+    }
+
+    #[test]
+    fn events_of_others_are_refused() {
+        let name = format!(r"Global\{NAME}.quit.test-{}", crate::win::random_hex(8));
+        listen(&name, || {}).unwrap();
+        assert!(listen(&name, || {}).is_err());
     }
 }

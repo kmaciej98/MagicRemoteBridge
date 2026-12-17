@@ -11,12 +11,13 @@ mod plan;
 mod registry;
 mod shortcut;
 
-use std::{io, path::PathBuf};
+use std::{fs::File, io, os::windows::fs::OpenOptionsExt, path::PathBuf, sync::OnceLock};
 
 use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::ERROR_CANCELLED,
+        Storage::FileSystem::FILE_SHARE_READ,
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
             WindowsAndMessaging::SW_SHOWNORMAL,
@@ -115,6 +116,50 @@ pub fn uninstall(remove_settings: bool, progress: &mut dyn FnMut(Step)) -> Resul
     plan::uninstall(&mut machine, remove_settings, progress)
 }
 
+/// The file this process was started from, if it is a setup with administrator rights.
+static OWN_FILE: OnceLock<Option<File>> = OnceLock::new();
+
+/// Called first by every process. A setup that runs with administrator rights keeps its own file open, so that nobody can
+/// replace it with something else before it is copied. Without that, a program of the user could slip in through the
+/// question for administrator rights. The installed program is not kept: an update has to move it.
+pub(crate) fn hold_own_file() {
+    let _ = OWN_FILE.get_or_init(|| {
+        let path = process::own_image()?;
+        let installed = paths::installed_exe().ok();
+        if !is_elevated() || installed.is_some_and(|i| process::same_path(&i, &path)) {
+            return None;
+        }
+        // Others may read it, but not change, move or delete it.
+        let file = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .ok()?;
+        // If it was moved before it was opened, the file that is open now is somebody else's.
+        process::own_image()
+            .filter(|now| *now == path)
+            .map(|_| file)
+    });
+}
+
+/// The content of this program, from the file that was kept open if there is one.
+pub(crate) fn own_file() -> Result<File> {
+    match OWN_FILE.get() {
+        Some(Some(file)) => file.try_clone().context("reading this program"),
+        Some(None) if is_elevated() && process::own_image() != paths::installed_exe().ok() => {
+            Err(Error::Other(
+                "this program was moved, or is in use by another program, since it was started"
+                    .into(),
+            ))
+        }
+        _ => {
+            let path = process::own_image()
+                .ok_or_else(|| Error::Other("this program cannot be found".into()))?;
+            File::open(path).context("reading this program")
+        }
+    }
+}
+
 /// Whether the service and the tray start together with Windows.
 pub fn start_with_windows() -> bool {
     let service = Service::for_query().ok().flatten();
@@ -154,5 +199,20 @@ pub fn relaunch_elevated(args: &[&str]) -> Result<bool> {
         Ok(()) => Ok(true),
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(false),
         Err(e) => Err(io::Error::from(e)).context("starting with administrator rights"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn reads_its_own_file() {
+        let mut content = Vec::new();
+        own_file().unwrap().read_to_end(&mut content).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(content.len() as u64, exe.metadata().unwrap().len());
     }
 }

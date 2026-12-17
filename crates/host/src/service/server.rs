@@ -3,8 +3,9 @@
 //! The network side: takes connections, lets only known TVs in and passes on what they say.
 
 use std::{
+    collections::HashMap,
     io::{self, ErrorKind},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     os::windows::io::AsRawSocket,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,10 +27,13 @@ use crate::{config::Config, log, net, status::Problem};
 
 /// For the whole handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Connections that have not proved yet that they are a TV.
-const MAX_STRANGERS: usize = 8;
+/// Connections that have not proved yet that they are a TV. When all places are taken, the oldest one has to go, so nobody
+/// can keep the TVs out by just opening connections. Those from the addresses of known TVs are not counted.
+const MAX_STRANGERS: usize = 32;
 /// So that one device that misbehaves cannot use up all the places.
 const MAX_STRANGERS_PER_ADDRESS: usize = 4;
+/// A TV that is not let in tries again all the time. One line per address in this time is enough for the log.
+const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// How long it may take until the thread notices that it should stop.
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const RETRY_INTERVAL: Duration = Duration::from_secs(3);
@@ -40,9 +44,9 @@ const ADAPTER_INTERVAL: Duration = Duration::from_secs(10);
 pub struct Shared {
     pub config: RwLock<Arc<Config>>,
     events: SyncSender<Event>,
-    strangers: Mutex<Vec<IpAddr>>,
+    strangers: Mutex<Vec<Stranger>>,
     next_connection: AtomicU64,
-    last_refusal: Mutex<Option<(IpAddr, String)>>,
+    refusals_logged: Mutex<HashMap<IpAddr, Instant>>,
 }
 
 impl Shared {
@@ -52,7 +56,7 @@ impl Shared {
             events,
             strangers: Mutex::default(),
             next_connection: AtomicU64::new(1),
-            last_refusal: Mutex::default(),
+            refusals_logged: Mutex::default(),
         })
     }
 
@@ -186,7 +190,7 @@ fn welcome(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr) {
     if !arrived_on_allowed_adapter(&stream, config.adapter.as_deref()) {
         return;
     }
-    let Some(place) = Place::take(shared, peer) else {
+    let Some(place) = Place::take(shared, &stream, peer, &config) else {
         return;
     };
     let connection = shared.next_connection.fetch_add(1, Ordering::Relaxed);
@@ -218,7 +222,8 @@ fn serve(shared: &Shared, connection: ConnectionId, stream: TcpStream, peer: IpA
         Ok(accepted) => accepted,
         Err(e) => {
             log_refusal(shared, peer, &e);
-            if matches!(e, LinkError::UnknownKey) {
+            // Other devices are not worth telling the user about. Anybody can make up a key.
+            if matches!(e, LinkError::UnknownKey) && is_known_tv(&config, peer) {
                 shared.send(Event::UnknownTv(peer));
             }
             return;
@@ -262,17 +267,30 @@ impl Drop for ReportEnd<'_> {
     }
 }
 
-/// A TV that is not allowed in tries every second. Once in the log is enough.
 fn log_refusal(shared: &Shared, peer: IpAddr, error: &LinkError) {
-    let refusal = (peer, error.to_string());
-    let mut last = shared
-        .last_refusal
+    let mut logged = shared
+        .refusals_logged
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if last.as_ref() != Some(&refusal) {
-        log::warning!("Connection from {peer} refused: {}", refusal.1);
-        *last = Some(refusal);
+    if logged
+        .get(&peer)
+        .is_some_and(|at| at.elapsed() < REFUSAL_LOG_INTERVAL)
+    {
+        return;
     }
+    // Somebody could try from very many addresses.
+    if logged.len() > 1000 {
+        logged.retain(|_, at| at.elapsed() < REFUSAL_LOG_INTERVAL);
+    }
+    logged.insert(peer, Instant::now());
+    log::warning!("Connection from {peer} refused: {error}");
+}
+
+fn is_known_tv(config: &Config, address: IpAddr) -> bool {
+    config
+        .tvs
+        .iter()
+        .any(|tv| IpAddr::V4(tv.address) == address)
 }
 
 impl TvLink for LinkSender {
@@ -287,39 +305,66 @@ impl TvLink for LinkSender {
 }
 
 /// One of the places for connections that have not proved anything yet.
+/// A connection that has not proved anything yet.
+struct Stranger {
+    id: u64,
+    peer: IpAddr,
+    /// For closing it if the place is needed.
+    stream: TcpStream,
+}
+
+/// One of the places for strangers, or none for a known TV.
 struct Place {
     shared: Arc<Shared>,
-    peer: IpAddr,
+    id: Option<u64>,
 }
 
 impl Place {
-    fn take(shared: &Arc<Shared>, peer: IpAddr) -> Option<Self> {
+    fn take(
+        shared: &Arc<Shared>,
+        stream: &TcpStream,
+        peer: IpAddr,
+        config: &Config,
+    ) -> Option<Self> {
+        let id = shared.next_connection.fetch_add(1, Ordering::Relaxed);
+        if is_known_tv(config, peer) {
+            return Some(Self {
+                shared: shared.clone(),
+                id: None,
+            });
+        }
+        let stream = stream.try_clone().ok()?;
         let mut strangers = shared
             .strangers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let from_peer = strangers.iter().filter(|&&s| s == peer).count();
-        if strangers.len() >= MAX_STRANGERS || from_peer >= MAX_STRANGERS_PER_ADDRESS {
-            return None;
+        let from_peer = strangers.iter().filter(|s| s.peer == peer).count();
+        let oldest = if from_peer >= MAX_STRANGERS_PER_ADDRESS {
+            strangers.iter().position(|s| s.peer == peer)
+        } else {
+            (strangers.len() >= MAX_STRANGERS).then_some(0)
+        };
+        if let Some(oldest) = oldest {
+            // Its handshake fails at once, and its thread ends.
+            let _ = strangers.remove(oldest).stream.shutdown(Shutdown::Both);
         }
-        strangers.push(peer);
+        strangers.push(Stranger { id, peer, stream });
         Some(Self {
             shared: shared.clone(),
-            peer,
+            id: Some(id),
         })
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
+        let Some(id) = self.id else { return };
         let mut strangers = self
             .shared
             .strangers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(position) = strangers.iter().position(|&s| s == self.peer) {
-            strangers.swap_remove(position);
-        }
+        strangers.retain(|s| s.id != id);
     }
 }
 
@@ -450,6 +495,7 @@ mod tests {
 
     #[test]
     fn others_are_not() {
+        // The test TV has the address of the test client.
         let fixture = start();
         let stream = TcpStream::connect(fixture.address).unwrap();
         assert!(mrb_link::connect(stream, &PairingKey::generate(), 5 * SECOND).is_err());
@@ -459,23 +505,60 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn places_for_strangers_are_limited() {
-        let fixture = start();
-        let (a, b, c) = (
-            [10, 0, 0, 1].into(),
-            [10, 0, 0, 2].into(),
-            [10, 0, 0, 3].into(),
-        );
-        let mut places: Vec<_> = (0..10)
-            .filter_map(|_| Place::take(&fixture.shared, a))
+    /// Connections that are open, for taking places, with the other side, which has to stay open too.
+    fn streams(count: usize) -> (Vec<TcpStream>, Vec<TcpStream>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let ours: Vec<_> = (0..count)
+            .map(|_| TcpStream::connect(address).unwrap())
             .collect();
-        assert_eq!(places.len(), MAX_STRANGERS_PER_ADDRESS);
-        places.extend((0..10).filter_map(|_| Place::take(&fixture.shared, b)));
-        assert_eq!(places.len(), MAX_STRANGERS);
-        assert!(Place::take(&fixture.shared, c).is_none());
-        places.pop();
-        assert!(Place::take(&fixture.shared, c).is_some());
+        let theirs = (0..count).map(|_| listener.accept().unwrap().0).collect();
+        (ours, theirs)
+    }
+
+    fn is_closed(stream: &TcpStream) -> bool {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        // Nothing is ever sent, so an open connection only times out.
+        match std::io::Read::read(&mut &*stream, &mut [0]) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+        }
+    }
+
+    #[test]
+    fn strangers_make_room_for_others() {
+        let fixture = start();
+        let config = fixture.shared.config();
+        let (streams, _other_sides) = streams(MAX_STRANGERS + 10);
+        let a = [10, 0, 0, 1].into();
+        let take =
+            |i: usize, peer| Place::take(&fixture.shared, &streams[i], peer, &config).unwrap();
+        let mut places: Vec<_> = (0..MAX_STRANGERS_PER_ADDRESS + 1)
+            .map(|i| take(i, a))
+            .collect();
+        // The oldest from the same address had to go.
+        assert!(is_closed(&streams[0]) && !is_closed(&streams[1]));
+        assert_eq!(
+            fixture.shared.strangers.lock().unwrap().len(),
+            MAX_STRANGERS_PER_ADDRESS
+        );
+        for i in 5..MAX_STRANGERS + 6 {
+            places.push(take(i, IpAddr::from([10, 0, 1, i as u8])));
+        }
+        assert_eq!(
+            fixture.shared.strangers.lock().unwrap().len(),
+            MAX_STRANGERS
+        );
+        assert!(is_closed(&streams[1]), "the oldest of all");
+        // Known TVs are never counted.
+        let tv = IpAddr::V4(config.tvs[0].address);
+        let before = fixture.shared.strangers.lock().unwrap().len();
+        places.push(take(MAX_STRANGERS + 6, tv));
+        assert_eq!(fixture.shared.strangers.lock().unwrap().len(), before);
+        drop(places);
+        assert!(fixture.shared.strangers.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -199,27 +199,33 @@ impl PointerControl for SessionPointer {
     }
 
     fn restore_all(&mut self) -> Result<()> {
-        if !restore_as_user(self.session, user_task::RESTORE_POINTER)? {
-            // The logon screen. It belongs to SYSTEM, and so does this process.
-            user_task::run(user_task::RESTORE_POINTER)?;
-        }
-        Ok(())
+        restore_in_session(self.session, user_task::RESTORE_POINTER)
     }
 
     fn restore_speed(&mut self) -> Result<()> {
-        if !restore_as_user(self.session, user_task::RESTORE_SPEED)? {
-            user_task::run(user_task::RESTORE_SPEED)?;
-        }
-        Ok(())
+        restore_in_session(self.session, user_task::RESTORE_SPEED)
+    }
+
+    fn cursor_size(&mut self) -> u32 {
+        cursor::wanted_size()
     }
 }
 
-/// Runs a task that has to succeed. Returns false if nobody is logged on there.
-pub(crate) fn restore_as_user(session: u32, task: &str) -> Result<bool> {
-    match run_user_task(session, task, USER_TASK_TIMEOUT)? {
-        None => Ok(false),
-        Some(0) => Ok(true),
-        Some(code) => Err(Error::Other(format!(
+/// Runs a task that has to succeed, as the user of a session. If nobody is logged on there, as SYSTEM in that session: the
+/// logon screen belongs to SYSTEM.
+pub(crate) fn restore_in_session(session: u32, task: &str) -> Result<()> {
+    let code = match run_user_task(session, task, USER_TASK_TIMEOUT)? {
+        Some(code) => code,
+        None => {
+            let exe = std::env::current_exe().context("finding this program")?;
+            let command = command_line(&exe, &["--user-task", task]);
+            let process = process::start_as_system(session, &exe, &command)?;
+            wait_for_task(&process, task, USER_TASK_TIMEOUT)?
+        }
+    };
+    match code {
+        0 => Ok(()),
+        code => Err(Error::Other(format!(
             "the task {task} failed with code {code:#x}"
         ))),
     }
@@ -233,12 +239,14 @@ pub(crate) fn run_user_task(session: u32, task: &str, timeout: Duration) -> Resu
     let Some(process) = process::start_as_user(session, &exe, &command)? else {
         return Ok(None);
     };
-    let code = process.wait(timeout);
-    if code.is_none() {
+    wait_for_task(&process, task, timeout).map(Some)
+}
+
+fn wait_for_task(process: &Process, task: &str, timeout: Duration) -> Result<u32> {
+    process.wait(timeout).ok_or_else(|| {
         process.terminate();
-        return Err(Error::Other(format!("the task {task} does not end")));
-    }
-    Ok(code)
+        Error::Other(format!("the task {task} does not end"))
+    })
 }
 
 /// Runs a command line of the user, as the user. Never as SYSTEM: if nobody is logged on, nothing happens.

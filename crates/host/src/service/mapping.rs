@@ -126,23 +126,6 @@ impl Mapper {
         let gone = self.held.extract_if(.., |(c, _), _| *c == connection);
         gone.filter_map(|(_, held)| release_command(held)).collect()
     }
-
-    /// What an agent that crashed has left pressed. Afterwards nothing counts as held.
-    pub fn take_stuck(&mut self) -> Option<Command> {
-        let (mut stuck_keys, mut buttons) = (Vec::new(), Vec::new());
-        for held in std::mem::take(&mut self.held).into_values() {
-            match held {
-                Held::Mouse(button) => buttons.push(button),
-                Held::Keys(keys) => stuck_keys.extend(keys.into_iter().rev()),
-                Held::Once => {}
-            }
-        }
-        let nothing = stuck_keys.is_empty() && buttons.is_empty();
-        (!nothing).then_some(Command::ReleaseStuck {
-            keys: stuck_keys,
-            buttons,
-        })
-    }
 }
 
 fn release_command(held: Held) -> Option<Command> {
@@ -255,13 +238,6 @@ mod tests {
         mapper.map(2, key(39, true), &bindings);
         assert_eq!(mapper.disconnect(1).len(), 2);
         assert_eq!(mapper.disconnect(1), []);
-        assert_eq!(
-            mapper.take_stuck(),
-            Some(Command::ReleaseStuck {
-                keys: vec![0x27],
-                buttons: vec![]
-            })
-        );
-        assert_eq!(mapper.take_stuck(), None);
+        assert_eq!(mapper.disconnect(2).len(), 1);
     }
 }

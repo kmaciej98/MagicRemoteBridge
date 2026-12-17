@@ -24,6 +24,11 @@ pub const MAX_COMMAND_LENGTH: usize = 8000;
 /// More keys at once make no sense and would only be a mistake.
 pub const MAX_KEYS: usize = 8;
 
+/// Whether the TV can connect to this port: browsers refuse some ports, and those below 1024 are for system services.
+pub fn is_usable_port(port: u16) -> bool {
+    port >= 1024 && mrb_link::tv_can_use_port(port)
+}
+
 /// Grows when a change needs more than a default for a new field.
 const FORMAT_VERSION: u32 = 1;
 
@@ -413,11 +418,22 @@ pub fn default_action(button: RemoteButton) -> Action {
 impl Config {
     /// Reads the settings of the installed program. Without a file they are the defaults.
     pub fn load() -> Result<Self> {
-        Self::load_from(&paths::config_file()?)
+        let mut config = Self::load_from(&paths::config_file()?)?;
+        if !is_usable_port(config.port) {
+            config.port = DEFAULT_PORT;
+        }
+        Ok(config)
     }
 
-    /// Writes the settings of the installed program. Call [`crate::service::reload`] afterwards.
+    /// Writes the settings of the installed program. Call [`crate::service::reload`] afterwards. Refuses a port that the TV
+    /// cannot use, see [`is_usable_port`].
     pub fn save(&self) -> Result<()> {
+        if !is_usable_port(self.port) {
+            return Err(Error::BadConfig(format!(
+                "the TV cannot use port {}",
+                self.port
+            )));
+        }
         win::security::prepare_data_folder()?;
         write_atomically(
             &paths::config_file()?,
@@ -426,6 +442,7 @@ impl Config {
         )
     }
 
+    /// Any settings file, for tests and development. Port 0 means any free port here.
     pub fn load_from(path: &Path) -> Result<Self> {
         match fs::read(path) {
             Ok(text) => Self::parse(&Zeroizing::new(text)),
@@ -600,6 +617,14 @@ mod tests {
             Config::parse(br#"{"tvs":[{"id":"a","address":"1.1.1.1","pairing_key":"topsecret"}]}"#)
                 .unwrap_err();
         assert!(matches!(error, Error::BadConfig(_)) && !error.to_string().contains("topsecret"));
+    }
+
+    #[test]
+    fn ports_the_tv_can_use() {
+        assert!(is_usable_port(DEFAULT_PORT) && is_usable_port(8080) && is_usable_port(65535));
+        for port in [0, 80, 1023, 1720, 4190, 6000, 6667, 6679, 10080] {
+            assert!(!is_usable_port(port), "{port}");
+        }
     }
 
     #[test]

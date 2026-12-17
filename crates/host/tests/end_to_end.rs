@@ -71,6 +71,10 @@ impl PointerControl for Pc {
     fn restore_speed(&mut self) -> mrb_host::Result<()> {
         self.call("restore speed")
     }
+
+    fn cursor_size(&mut self) -> u32 {
+        64
+    }
 }
 
 struct Fixture {

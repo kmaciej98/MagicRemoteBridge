@@ -13,7 +13,7 @@ use std::{
 
 use super::director::{AgentHandle, AgentId, Event};
 use crate::{
-    agent::{restore_as_user, Command},
+    agent::{restore_in_session, Command},
     error::Context,
     log, user_task,
     win::{self, pipe::Pipe, process, process::Process, sync::Event as Signal},
@@ -104,8 +104,8 @@ fn supervise(
 
 /// Gives the user their pointer back, when the agent could not.
 pub fn restore(session: u32) {
-    match restore_as_user(session, user_task::RESTORE_POINTER) {
-        Ok(_) => {}
+    match restore_in_session(session, user_task::RESTORE_POINTER) {
+        Ok(()) => {}
         Err(e) => log::warning!("The pointer of the user could not be restored: {e}"),
     }
 }

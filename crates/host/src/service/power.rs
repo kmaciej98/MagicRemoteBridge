@@ -33,7 +33,7 @@ use crate::{
     error::Context,
     log,
     win::{process, security::enable_privilege},
-    Error, Result,
+    Result,
 };
 
 /// So that somebody who only sat still can stop it.
@@ -42,6 +42,9 @@ const WARNING_SECONDS: u32 = 5 * 60;
 const LANG_POLISH: u16 = 0x15;
 /// Longer than for other tasks: after it nobody would know whether the PC shuts down or not.
 const TASK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a service that stops waits for the last requests. A cancellation that comes too late is better than a service
+/// that Windows has to kill.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -76,7 +79,14 @@ impl Request {
             Self::ShutDown(reason) => shut_down(reason),
             Self::Cancel => cancel(),
         });
-        result.map_or_else(|e| code_of(&e), |()| 0)
+        result.map_or_else(
+            |e| {
+                e.windows_code()
+                    .filter(|&c| c != 0)
+                    .unwrap_or(ERROR_GEN_FAILURE.0)
+            },
+            |()| 0,
+        )
     }
 }
 
@@ -106,25 +116,6 @@ fn warning() -> PCWSTR {
         w!("Nikt nie używa komputera. Wyłączy się za 5 minut, chyba że poruszysz myszą lub naciśniesz klawisz.")
     } else {
         w!("Nobody is using the PC. It will shut down in 5 minutes unless you move the mouse or press a key.")
-    }
-}
-
-/// The number of a Windows error, as in the documentation. Never zero.
-fn code_of(error: &Error) -> u32 {
-    let code = match error {
-        Error::System { source, .. } => source.raw_os_error().unwrap_or(0).cast_unsigned(),
-        _ => 0,
-    };
-    // Wrapped into an HRESULT the number is in the lower half.
-    let code = if code >> 16 == 0x8007 {
-        code & 0xFFFF
-    } else {
-        code
-    };
-    if code == 0 {
-        ERROR_GEN_FAILURE.0
-    } else {
-        code
     }
 }
 
@@ -184,7 +175,7 @@ impl Drop for Power {
     fn drop(&mut self) {
         self.requests = None;
         // Returns when the thread ends, with an error because it never sends anything.
-        let _ = self.finished.recv_timeout(TASK_TIMEOUT);
+        let _ = self.finished.recv_timeout(STOP_TIMEOUT);
     }
 }
 
@@ -228,7 +219,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::{paths, win::process::start_like_this};
+    use crate::{paths, win::process::start_like_this, Error};
 
     const ASKED: Request = Request::ShutDown(ShutDownReason::Asked);
     const IDLE: Request = Request::ShutDown(ShutDownReason::Idle);
@@ -256,9 +247,8 @@ mod tests {
     fn error_codes_survive_the_way_through_a_process() {
         let error = windows::core::Error::from(ERROR_SHUTDOWN_USERS_LOGGED_ON.to_hresult());
         let error = Err::<(), _>(error).context("test").unwrap_err();
-        let code = code_of(&error);
+        let code = error.windows_code().unwrap();
         assert_eq!(code, 1191);
-        assert_ne!(code_of(&Error::NewerConfig), 0);
         // Larger than a byte, which is all that a standard exit code holds.
         let cmd = paths::system_folder().join("cmd.exe");
         let process = start_like_this(&cmd, &format!("cmd /d /c exit {code}")).unwrap();

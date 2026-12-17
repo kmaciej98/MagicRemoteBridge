@@ -42,7 +42,7 @@ const ONLY_NOW: SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS = SYSTEM_PARAMETERS_INFO_UPD
 
 /// Replaces the cursors of Windows in this session until they are loaded again.
 pub fn show() -> Result<()> {
-    let cursor = Cursor::load(size_for(screen_height()))?;
+    let cursor = Cursor::load(wanted_size())?;
     for id in REPLACED {
         // SAFETY: The cursor is valid. SetSystemCursor takes over what it gets, so it gets a copy.
         let copy = unsafe { CopyIcon(cursor.0) }.context("copying the cursor")?;
@@ -122,6 +122,11 @@ fn best_image(file: &[u8], size: u32) -> Option<Vec<u8>> {
     let hot_spot = file.get(entry + 4..entry + 8)?;
     let image = file.get(offset..offset.checked_add(length)?)?;
     Some([hot_spot, image].concat())
+}
+
+/// For the screen the pointer is on.
+pub fn wanted_size() -> u32 {
+    size_for(screen_height())
 }
 
 /// 64 pixels on a Full HD screen, 128 on a 4K one, where they have the same size for somebody on the sofa.

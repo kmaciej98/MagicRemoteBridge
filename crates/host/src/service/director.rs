@@ -5,6 +5,7 @@
 //! It never waits for anything but the next event. Everything slow happens in other threads, which report back.
 
 use std::{
+    collections::BTreeMap,
     net::IpAddr,
     sync::{
         mpsc::{Receiver, RecvTimeoutError},
@@ -18,6 +19,7 @@ use mrb_link::{KeyId, PcMessage, TvMessage};
 use super::{
     idle::{AutoShutDown, Decision},
     mapping::{ConnectionId, Effect, Mapper},
+    pressed::Pressed,
 };
 use crate::{
     agent::{Command, Report, Settings},
@@ -46,8 +48,9 @@ const SESSION_INTERVAL: Duration = Duration::from_secs(1);
 const UNKNOWN_TV_INTERVAL: Duration = Duration::from_secs(60);
 /// How long to tell that the PC did not shut down, for a user who comes back later.
 const REFUSAL_INTERVAL: Duration = Duration::from_secs(3600);
-/// Longer than an agent needs to restore everything, shorter than Windows waits for a service.
-const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longer than an agent needs to restore everything. With the time for cancelling a shutdown, the service stops well before
+/// the setup gives up waiting.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type AgentId = u64;
 
@@ -117,6 +120,9 @@ pub trait Host {
     /// Uses another configuration for the network side.
     fn configure(&mut self, config: &Arc<Config>);
     fn active_session(&self) -> Option<u32>;
+    /// Whether the service should end before the PC sleeps, because it was not meant to start with Windows. Windows could
+    /// otherwise wake it up with a fast startup.
+    fn stops_for_sleep(&self) -> bool;
     fn start_agent(&mut self, id: AgentId, session: u32) -> Result<Box<dyn AgentHandle>>;
     /// Does not wait. The answer is an [`Event::ShutDownAnswered`], unless it is certain that Windows agrees.
     fn shut_down(&mut self, reason: ShutDownReason);
@@ -156,6 +162,15 @@ struct Agent {
     session: u32,
     started: Instant,
     handle: Box<dyn AgentHandle>,
+    pressed: Pressed,
+}
+
+/// An agent that was told to end.
+struct Ending {
+    id: AgentId,
+    session: u32,
+    /// Released by the agent, unless it ends badly.
+    pressed: Pressed,
 }
 
 #[derive(Default)]
@@ -174,8 +189,13 @@ pub struct Director<H> {
     mapper: Mapper,
     agent: Option<Agent>,
     next_agent: AgentId,
-    /// Agents that were told to end, with their session. A new one in the same session has to wait for them.
-    ending: Vec<(AgentId, u32)>,
+    /// A new agent in the same session has to wait for these.
+    ending: Vec<Ending>,
+    /// What agents that ended badly may have left pressed, by session. The next agent there lets go of it, and one is
+    /// started only for that if no TV is connected.
+    stuck: BTreeMap<u32, Pressed>,
+    /// Set when the service has to end without being told by Windows.
+    ending_service: bool,
     /// The agent stays until then, although no TV is connected.
     linger_until: Option<Instant>,
     failures: usize,
@@ -195,6 +215,8 @@ impl<H: Host> Director<H> {
             agent: None,
             next_agent: 1,
             ending: Vec::new(),
+            stuck: BTreeMap::new(),
+            ending_service: false,
             linger_until: None,
             failures: 0,
             retry_at: None,
@@ -220,6 +242,9 @@ impl<H: Host> Director<H> {
                 Ok(event) => self.handle(event, Instant::now()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            if self.ending_service {
+                break false;
+            }
             self.tick(Instant::now());
         };
         self.stop(events, windows_ends);
@@ -237,7 +262,7 @@ impl<H: Host> Director<H> {
         let deadline = Instant::now() + STOP_TIMEOUT;
         while !self.ending.is_empty() {
             match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Event::AgentEnded { agent, .. }) => self.ending.retain(|(id, _)| *id != agent),
+                Ok(Event::AgentEnded { agent, .. }) => self.ending.retain(|e| e.id != agent),
                 // The connections still report their end. Nobody else can connect any more when they are refused here.
                 Ok(Event::TvConnected { link, .. }) => link.close(),
                 Ok(_) => {}
@@ -254,7 +279,7 @@ impl<H: Host> Director<H> {
     fn next_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
         // Also asks for the session again if there is none. Never a time that has passed, because that would never end.
-        let wants_agent = !self.tvs.is_empty() && self.agent.is_none();
+        let wants_agent = self.agent.is_none() && self.needs_agent(self.host.active_session());
         let start_agent = wants_agent.then(|| {
             self.retry_at
                 .filter(|&at| at > now)
@@ -303,11 +328,12 @@ impl<H: Host> Director<H> {
             Event::AgentEnded { agent, result } => self.agent_ended(agent, result, now),
             // `tick` looks at the session after every event.
             Event::SessionChanged => self.retry_at = None,
-            Event::LoggedOn => self.to_agent(Command::SessionChanged),
+            Event::LoggedOn => self.tell_agent(Command::SessionChanged),
             Event::Suspend => {
                 // They will not survive it. Closing them now releases everything and lets the TVs connect again at once.
                 log::info!("The PC goes to sleep");
                 self.tvs.iter().for_each(|tv| tv.link.close());
+                self.ending_service = self.host.stops_for_sleep();
             }
             Event::Reload => self.reload(now),
             Event::StartTray => self.host.start_tray(),
@@ -375,7 +401,7 @@ impl<H: Host> Director<H> {
         self.problems.unknown_tv = None;
         self.linger_until = None;
         self.idle.set_connected(now, true);
-        self.to_agent(Command::Connected(true));
+        self.tell_agent(Command::Connected(true));
     }
 
     fn disconnected(&mut self, connection: ConnectionId, now: Instant) {
@@ -384,13 +410,13 @@ impl<H: Host> Director<H> {
         };
         let was_visible = self.tvs.remove(position).pointer_visible;
         for command in self.mapper.disconnect(connection) {
-            self.to_agent(command);
+            self.tell_agent(command);
         }
         if was_visible {
             self.tell_visibility();
         }
         if self.tvs.is_empty() {
-            self.to_agent(Command::Connected(false));
+            self.tell_agent(Command::Connected(false));
             self.linger_until = self.agent.is_some().then(|| now + AGENT_LINGER);
             self.idle.set_connected(now, false);
             self.decide_about_shut_down(None, now);
@@ -423,7 +449,7 @@ impl<H: Host> Director<H> {
         }
         for effect in self.mapper.map(connection, message, &self.config.bindings) {
             match effect {
-                Effect::Input(command) => self.to_agent(command),
+                Effect::Input(command) => self.tell_agent(command),
                 Effect::AskToShutDown => {
                     tv_by(&mut self.tvs, connection, |tv| {
                         tv.asked_to_shut_down = true;
@@ -440,7 +466,7 @@ impl<H: Host> Director<H> {
     }
 
     fn tell_visibility(&mut self) {
-        self.to_agent(Command::PointerVisible(
+        self.tell_agent(Command::PointerVisible(
             self.tvs.iter().any(|tv| tv.pointer_visible),
         ));
     }
@@ -471,7 +497,7 @@ impl<H: Host> Director<H> {
         self.problems.unknown_tv = None;
         self.idle.set_minutes(self.config.auto_shutdown_minutes);
         self.decide_about_shut_down(None, now);
-        self.to_agent(Command::Settings(self.settings()));
+        self.tell_agent(Command::Settings(self.settings()));
     }
 
     fn settings(&self) -> Settings {
@@ -525,10 +551,10 @@ impl<H: Host> Director<H> {
             log::info!("The session on the screen has changed");
             self.stop_agent();
         }
-        let Some(session) = session.filter(|_| !self.tvs.is_empty()) else {
+        let Some(session) = session.filter(|&s| self.needs_agent(Some(s))) else {
             return;
         };
-        let must_wait = self.ending.iter().any(|(_, s)| *s == session)
+        let must_wait = self.ending.iter().any(|e| e.session == session)
             || self.retry_at.is_some_and(|at| now < at);
         if must_wait {
             return;
@@ -543,14 +569,19 @@ impl<H: Host> Director<H> {
                     session,
                     started: now,
                     handle,
+                    pressed: Pressed::default(),
                 });
-                self.to_agent(Command::Settings(self.settings()));
-                // What another agent left pressed, and what buttons that are still held have pressed in it.
-                if let Some(stuck) = self.mapper.take_stuck() {
-                    self.to_agent(stuck);
+                self.tell_agent(Command::Settings(self.settings()));
+                if let Some(release) = self.stuck.remove(&session).and_then(Pressed::release) {
+                    self.tell_agent(release);
                 }
-                self.to_agent(Command::Connected(true));
-                self.tell_visibility();
+                if self.tvs.is_empty() {
+                    // It was only needed for that.
+                    self.stop_agent();
+                } else {
+                    self.tell_agent(Command::Connected(true));
+                    self.tell_visibility();
+                }
             }
             Err(e) => self.agent_failed(&e, now),
         }
@@ -562,16 +593,34 @@ impl<H: Host> Director<H> {
             if !agent.handle.send(Command::Stop) {
                 agent.handle.terminate();
             }
-            self.ending.push((agent.id, agent.session));
+            self.ending.push(Ending {
+                id: agent.id,
+                session: agent.session,
+                pressed: agent.pressed,
+            });
             // It releases everything.
             self.mapper = Mapper::default();
         }
     }
 
     fn agent_ended(&mut self, id: AgentId, result: Result<()>, now: Instant) {
-        self.ending.retain(|(ending, _)| *ending != id);
-        if self.agent.as_ref().is_some_and(|a| a.id == id) {
-            self.agent = None;
+        let (session, pressed, current) =
+            if let Some(position) = self.ending.iter().position(|e| e.id == id) {
+                let ending = self.ending.swap_remove(position);
+                (ending.session, ending.pressed, false)
+            } else if let Some(agent) = self.agent.take_if(|a| a.id == id) {
+                (agent.session, agent.pressed, true)
+            } else {
+                return;
+            };
+        if result.is_err() && !pressed.is_empty() {
+            self.stuck.entry(session).or_default().merge(pressed);
+        }
+        if current {
+            if result.is_err() {
+                // What the TVs hold was pressed in that agent. They have to press it again.
+                self.mapper = Mapper::default();
+            }
             match result {
                 // It only ends like this if it is told to, or if Windows ends the session.
                 Ok(()) => self.retry_at = Some(now + RETRY_DELAYS[0]),
@@ -588,6 +637,10 @@ impl<H: Host> Director<H> {
         } else {
             log::warning!("The agent has failed: {error}");
         }
+        if self.failures >= FAILURES_TO_REPORT && self.tvs.is_empty() {
+            // Only for letting go of something. That is not worth trying forever.
+            self.stuck.clear();
+        }
         if self.failures >= FAILURES_TO_REPORT {
             self.problems.input = Some(Problem::NoInput {
                 reason: error.to_string(),
@@ -595,9 +648,16 @@ impl<H: Host> Director<H> {
         }
     }
 
-    fn to_agent(&self, command: Command) {
-        let Some(agent) = &self.agent else { return };
-        if !agent.handle.send(command) {
+    /// Whether an agent is needed in this session.
+    fn needs_agent(&self, session: Option<u32>) -> bool {
+        !self.tvs.is_empty() || session.is_some_and(|s| self.stuck.contains_key(&s))
+    }
+
+    fn tell_agent(&mut self, command: Command) {
+        let Some(agent) = &mut self.agent else { return };
+        if agent.handle.send(command.clone()) {
+            agent.pressed.apply(&command);
+        } else {
             // Ends it, which is reported like a crash.
             agent.handle.terminate();
         }
@@ -680,6 +740,7 @@ mod tests {
         /// Agents that do not keep up.
         hanging: bool,
         cannot_start: bool,
+        manual_start: bool,
         terminated: Vec<AgentId>,
         to_tv: Vec<(ConnectionId, &'static str)>,
         power: Vec<&'static str>,
@@ -730,6 +791,10 @@ mod tests {
 
         fn active_session(&self) -> Option<u32> {
             self.0.lock().unwrap().session
+        }
+
+        fn stops_for_sleep(&self) -> bool {
+            self.0.lock().unwrap().manual_start
         }
 
         fn start_agent(&mut self, id: AgentId, session: u32) -> Result<Box<dyn AgentHandle>> {
@@ -976,6 +1041,81 @@ mod tests {
         // Nothing to wait for at all.
         test.event(Event::TvDisconnected { connection: 1 });
         assert_eq!(test.director.next_deadline(), None);
+    }
+
+    #[test]
+    fn what_a_hanging_agent_held_is_released_later() {
+        let mut test = Test::new();
+        test.connect(1, 0);
+        test.message(
+            1,
+            TvMessage::Key {
+                code: 37,
+                pressed: true,
+            },
+        );
+        test.message(1, TvMessage::Button { pressed: true });
+        test.state(|s| s.hanging = true);
+        // The release does not get through any more.
+        test.message(
+            1,
+            TvMessage::Key {
+                code: 37,
+                pressed: false,
+            },
+        );
+        test.event(Event::TvDisconnected { connection: 1 });
+        test.state(|s| s.hanging = false);
+        test.commands();
+        test.crash(1);
+        test.wait(RETRY_DELAYS[0]);
+        // Without a TV, only for this.
+        let release = Command::ReleaseStuck {
+            keys: vec![0x25],
+            buttons: vec![MouseButton::Left],
+        };
+        assert_eq!(test.agents().last(), Some(&(2, 1)));
+        let commands = test.commands();
+        assert_eq!(commands[1..], [release, Command::Stop]);
+        test.event(Event::AgentEnded {
+            agent: 2,
+            result: Ok(()),
+        });
+        test.wait(AGENT_LINGER);
+        assert_eq!(test.agents().len(), 2);
+    }
+
+    #[test]
+    fn only_the_session_of_the_agent_is_released() {
+        let mut test = Test::new();
+        test.connect(1, 0);
+        test.message(1, TvMessage::Button { pressed: true });
+        test.state(|s| s.session = Some(2));
+        test.event(Event::SessionChanged);
+        assert_eq!(test.agents(), [(1, 1), (2, 2)]);
+        test.event(Event::TvDisconnected { connection: 1 });
+        // It did not end well, while it was ending.
+        test.crash(1);
+        test.wait(AGENT_LINGER);
+        assert_eq!(test.agents().len(), 2, "session 1 is not on the screen");
+        test.state(|s| s.session = Some(1));
+        test.event(Event::SessionChanged);
+        assert_eq!(test.agents().last(), Some(&(3, 1)));
+        assert!(test.commands().contains(&Command::ReleaseStuck {
+            keys: vec![],
+            buttons: vec![MouseButton::Left]
+        }));
+    }
+
+    #[test]
+    fn a_service_that_does_not_start_with_windows_ends_before_sleep() {
+        for manual_start in [false, true] {
+            let mut test = Test::new();
+            test.state(|s| s.manual_start = manual_start);
+            test.connect(1, 0);
+            test.event(Event::Suspend);
+            assert_eq!(test.director.ending_service, manual_start);
+        }
     }
 
     #[test]

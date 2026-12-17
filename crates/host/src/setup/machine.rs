@@ -3,8 +3,8 @@
 //! The real PC.
 
 use std::{
-    fs::{self, File},
-    io,
+    fs,
+    io::{self, Seek, SeekFrom},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -12,7 +12,10 @@ use std::{
 
 use windows::{
     core::PCWSTR,
-    Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT},
+    Win32::{
+        Security::SE_DEBUG_NAME,
+        Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT},
+    },
 };
 
 use super::{
@@ -28,7 +31,7 @@ use crate::{
     Error, Result,
 };
 
-/// The service needs a moment to take the input back and to restore the cursor.
+/// The service needs a moment to take the input back and to restore the cursor: at most about 15 s.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -101,14 +104,22 @@ impl Machine for ThisPc {
         self.delete_leftovers();
         let staged = self.temporary_name(NEW);
         self.staged = Some(staged.clone());
-        copy_program(&self.source, &staged)
+        copy_program(&staged)
     }
 
     fn stop(&mut self) -> Result<()> {
+        // Other users' processes and the service can be terminated only with this privilege.
+        if let Err(e) = security::enable_privilege(SE_DEBUG_NAME) {
+            log::warning!("Without the privilege to end every process: {e}");
+        }
         if let Some(service) = Service::for_everything()? {
+            // Windows must not start it again while it is replaced.
+            service.disable_restarts()?;
+            let process = service.status()?.process;
             service.stop()?;
             if !service.wait_for(ServiceState::Stopped, STOP_TIMEOUT)? {
-                log::warning!("The service does not stop and will be terminated");
+                log::warning!("The service does not stop and is terminated");
+                terminate(process);
             }
         }
         close_all(&self.exe)
@@ -232,10 +243,11 @@ impl Machine for ThisPc {
     }
 }
 
-/// Copies only the content. A copy by Windows would also take over the note that the file was downloaded.
-fn copy_program(from: &Path, to: &Path) -> Result<()> {
+/// Copies only the content of this program. A copy by Windows would also take over the note that the file was downloaded.
+fn copy_program(to: &Path) -> Result<()> {
     let what = || format!("copying the program to {}", to.display());
-    let mut source = File::open(from).context(what())?;
+    let mut source = super::own_file()?;
+    source.seek(SeekFrom::Start(0)).context(what())?;
     let mut target = security::create_file(to, security::PROGRAM_FILE)?;
     io::copy(&mut source, &mut target)
         .and_then(|_| target.sync_all())
@@ -245,11 +257,12 @@ fn copy_program(from: &Path, to: &Path) -> Result<()> {
 /// Ends everything that runs from the program file, except this process.
 fn close_all(exe: &Path) -> Result<()> {
     let running = process::others_running(exe)?;
-    for process in &running {
-        quit::request(process.id());
+    // Also to those that cannot be opened. Only a process of ours listens.
+    for found in &running {
+        quit::request(found.id);
     }
     let deadline = Instant::now() + QUIT_TIMEOUT;
-    for process in &running {
+    for process in running.iter().filter_map(|found| found.process.as_ref()) {
         let left = deadline.saturating_duration_since(Instant::now());
         if process.wait(left).is_none() {
             log::warning!("Process {} does not end and is terminated", process.id());
@@ -258,6 +271,17 @@ fn close_all(exe: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn terminate(id: u32) {
+    match process::open(id) {
+        Some(process) => {
+            process.terminate();
+            process.wait(Duration::from_secs(5));
+        }
+        None if id != 0 => log::warning!("Process {id} cannot be ended"),
+        None => {}
+    }
 }
 
 /// A running program cannot be deleted, but it can be moved. So it leaves its folder at once, and is deleted from the

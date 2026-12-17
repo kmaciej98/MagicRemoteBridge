@@ -179,6 +179,10 @@ impl Host for DevHost {
         Some(0)
     }
 
+    fn stops_for_sleep(&self) -> bool {
+        false
+    }
+
     fn start_agent(&mut self, id: AgentId, _session: u32) -> Result<Box<dyn AgentHandle>> {
         let (queue, end) = (Queue::new()?, Arc::new(Signal::new()?));
         let surroundings = {
@@ -287,6 +291,10 @@ impl PointerControl for Shared {
     fn restore_speed(&mut self) -> Result<()> {
         lock(&self.0).pointer.restore_speed()
     }
+
+    fn cursor_size(&mut self) -> u32 {
+        lock(&self.0).pointer.cursor_size()
+    }
 }
 
 /// The pointer of the user who runs this.
@@ -308,7 +316,14 @@ impl PointerControl for OwnPointer {
     fn restore_speed(&mut self) -> Result<()> {
         user_task::run(user_task::RESTORE_SPEED)
     }
+
+    fn cursor_size(&mut self) -> u32 {
+        cursor::wanted_size()
+    }
 }
+
+/// Any size, because nothing is shown.
+const CURSOR_SIZE: u32 = 64;
 
 struct Console;
 
@@ -339,5 +354,9 @@ impl PointerControl for Console {
     fn restore_speed(&mut self) -> Result<()> {
         println!("restore the pointer speed of the user");
         Ok(())
+    }
+
+    fn cursor_size(&mut self) -> u32 {
+        CURSOR_SIZE
     }
 }

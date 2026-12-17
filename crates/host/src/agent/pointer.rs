@@ -19,6 +19,11 @@ const HIDE_DELAY: Duration = Duration::from_millis(500);
 const REAPPLY_DELAY: Duration = Duration::from_secs(2);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_ATTEMPTS: u32 = 3;
+/// How often to look whether the cursor of this program still has the right size, while it is shown. Windows says it only
+/// to windows, and the agent must not have any.
+const DISPLAY_INTERVAL: Duration = Duration::from_secs(2);
+/// The pointer may appear and disappear quickly. Setting the cursor again each time would only cost time.
+const REASSERT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Changes the cursor and the pointer speed of Windows.
 pub trait PointerControl: Send {
@@ -28,6 +33,8 @@ pub trait PointerControl: Send {
     /// Both cursor and speed as the user has set them.
     fn restore_all(&mut self) -> Result<()>;
     fn restore_speed(&mut self) -> Result<()>;
+    /// The size the cursor of this program should have now. It changes with the screen the pointer is on.
+    fn cursor_size(&mut self) -> u32;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +61,8 @@ struct Policy {
     retry_at: Option<Duration>,
     /// The last change did not work, not even after several attempts.
     gave_up: bool,
+    /// When the cursor of this program was set the last time.
+    last_shown: Option<Duration>,
 }
 
 impl Default for Policy {
@@ -70,6 +79,7 @@ impl Default for Policy {
             failed_attempts: 0,
             retry_at: None,
             gave_up: false,
+            last_shown: None,
         }
     }
 }
@@ -132,7 +142,27 @@ impl Policy {
         until.map_or(Next::Wait, Next::WaitUntil)
     }
 
+    /// Sets the cursor again if it is shown.
+    fn show_again(&mut self) {
+        if self.applied.is_some_and(|a| a.app_cursor) {
+            self.applied = None;
+        }
+    }
+
+    /// The pointer appears again. A program may have changed the cursor meanwhile.
+    fn appears(&mut self, now: Duration) {
+        let long_ago = self
+            .last_shown
+            .is_some_and(|t| now.saturating_sub(t) >= REASSERT_INTERVAL);
+        if !self.visible && long_ago {
+            self.show_again();
+        }
+    }
+
     fn done(&mut self, now: Duration, change: Appearance, success: bool) {
+        if success && change.app_cursor {
+            self.last_shown = Some(now);
+        }
         self.was_shown = change.app_cursor;
         self.failed_attempts = if success { 0 } else { self.failed_attempts + 1 };
         self.retry_at = None;
@@ -190,8 +220,15 @@ impl Pointer {
         self.update(|policy| policy.connected = connected);
     }
 
+    /// Each time the pointer appears, the cursor of this program is set again: a program may have changed it.
     pub fn set_visible(&self, visible: bool) {
-        self.update(|policy| policy.visible = visible);
+        let now = self.shared.start.elapsed();
+        self.update(|policy| {
+            if visible {
+                policy.appears(now);
+            }
+            policy.visible = visible;
+        });
     }
 
     pub fn set_keep_cursor(&self, keep: bool) {
@@ -234,8 +271,13 @@ impl Drop for Pointer {
 /// Returns whether the last change worked.
 fn run(shared: &Shared, mut control: Box<dyn PointerControl>) -> bool {
     let mut policy = shared.lock();
+    // The size of the cursor of this program while it is shown.
+    let mut shown_size = None;
     loop {
         let now = shared.start.elapsed();
+        if shown_size.is_some_and(|size| size != control.cursor_size()) {
+            policy.show_again();
+        }
         match policy.next(now) {
             Next::Change(to) => {
                 let from = policy.applied;
@@ -245,6 +287,7 @@ fn run(shared: &Shared, mut control: Box<dyn PointerControl>) -> bool {
                 if let Err(e) = &result {
                     log::warning!("Changing the pointer: {e}");
                 }
+                shown_size = (to.app_cursor && result.is_ok()).then(|| control.cursor_size());
                 policy = shared.lock();
                 policy.done(shared.start.elapsed(), to, result.is_ok());
             }
@@ -256,6 +299,13 @@ fn run(shared: &Shared, mut control: Box<dyn PointerControl>) -> bool {
                     .0;
             }
             Next::Wait if policy.stopping => return !policy.gave_up,
+            Next::Wait if shown_size.is_some() => {
+                policy = shared
+                    .changed
+                    .wait_timeout(policy, DISPLAY_INTERVAL)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
             Next::Wait => {
                 policy = shared
                     .changed
@@ -298,6 +348,7 @@ pub mod testing {
         calls: Arc<Mutex<Vec<&'static str>>>,
         duration: Duration,
         pub failures: Arc<Mutex<u32>>,
+        pub size: Arc<Mutex<u32>>,
     }
 
     impl FakePointer {
@@ -340,6 +391,10 @@ pub mod testing {
 
         fn restore_speed(&mut self) -> Result<()> {
             self.call("restore speed")
+        }
+
+        fn cursor_size(&mut self) -> u32 {
+            *self.size.lock().unwrap()
         }
     }
 }
@@ -493,6 +548,32 @@ mod tests {
         pointer.set_visible(true);
         thread::sleep(MS * 200);
         assert!(pointer.finish().is_err());
+    }
+
+    #[test]
+    fn shown_again_when_it_appears_and_when_the_screen_changes() {
+        let mut policy = shown(false);
+        policy.set(MS * 500, |p| p.visible = false);
+        policy.set(MS * 600, |p| {
+            p.appears(MS * 600);
+            p.visible = true;
+        });
+        assert_eq!(policy.next(MS * 600), Next::Wait, "not again so soon");
+        policy.set(MS * 1700, |p| p.visible = false);
+        policy.set(MS * 1800, |p| {
+            p.appears(MS * 1800);
+            p.visible = true;
+        });
+        assert_eq!(policy.next(MS * 1800), Next::Change(SHOWN));
+
+        let fake = FakePointer::default();
+        let pointer = Pointer::new(Box::new(fake.clone())).unwrap();
+        pointer.set_connected(true);
+        pointer.set_visible(true);
+        thread::sleep(MS * 100);
+        *fake.size.lock().unwrap() = 128;
+        thread::sleep(DISPLAY_INTERVAL + MS * 500);
+        assert_eq!(fake.calls(), ["show", "neutral", "show", "neutral"]);
     }
 
     #[test]

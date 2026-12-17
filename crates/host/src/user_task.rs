@@ -7,7 +7,8 @@
 //! right after a crash, and if they changed something in the meantime.
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    SystemParametersInfoW, SPI_SETCURSORS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SystemParametersInfoW, SPIF_SENDCHANGE, SPI_SETCURSORS, SYSTEM_PARAMETERS_INFO_ACTION,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 use windows_registry::CURRENT_USER;
 
@@ -37,7 +38,8 @@ pub fn run(task: &str) -> Result<()> {
     }
 }
 
-/// Lets Windows load the cursors that the user has chosen, with their size and colour.
+/// Lets Windows load the cursors that the user has chosen, with their colour. Loading does not apply the size from the
+/// accessibility settings (Windows 10 1903 and later), so that is set afterwards.
 fn restore_cursor() -> Result<()> {
     // SAFETY: This action has no parameters.
     unsafe {
@@ -48,7 +50,32 @@ fn restore_cursor() -> Result<()> {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     }
-    .context("restoring the cursor")
+    .context("restoring the cursor")?;
+    let size = CURRENT_USER
+        .open(r"Control Panel\Cursors")
+        .and_then(|key| key.get_u32("CursorBaseSize"))
+        .ok();
+    let Some(size) = accessibility_size(size) else {
+        return Ok(());
+    };
+    // SAFETY: This action takes the size itself in place of a pointer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETCURSORSIZE,
+            0,
+            Some(size as usize as *mut _),
+            SPIF_SENDCHANGE,
+        )
+    }
+    .context("restoring the size of the cursor")
+}
+
+/// Not documented, but what the settings of Windows use for the size of the pointer.
+const SPI_SETCURSORSIZE: SYSTEM_PARAMETERS_INFO_ACTION = SYSTEM_PARAMETERS_INFO_ACTION(0x2029);
+
+/// The size to set again, if it is not the normal one. Windows offers 32 to 256 pixels.
+fn accessibility_size(size: Option<u32>) -> Option<u32> {
+    size.filter(|&size| size != 32 && (32..=256).contains(&size))
 }
 
 fn restore_speed() -> Result<()> {
@@ -110,6 +137,14 @@ mod tests {
             }
         );
         assert_eq!(MouseSettings::read(|_| Some("99".into())).speed, 10);
+    }
+
+    #[test]
+    fn sizes_of_the_cursor() {
+        assert_eq!(accessibility_size(Some(96)), Some(96));
+        assert_eq!(accessibility_size(Some(32)), None);
+        assert_eq!(accessibility_size(None), None);
+        assert_eq!(accessibility_size(Some(5000)), None);
     }
 
     #[test]

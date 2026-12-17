@@ -227,6 +227,13 @@ fn remove_one<K: Ord>(counts: &mut BTreeMap<K, u32>, key: K) -> bool {
     }
 }
 
+/// Nothing stays pressed, also when the agent ends because of an error.
+impl Drop for Injector {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
 /// Programs expect some characters as keys.
 fn typed(ch: char) -> Vec<InputEvent> {
     let key = |code| {
@@ -417,6 +424,20 @@ mod tests {
         assert_eq!(recorder.take(), expected);
         injector.release_all();
         assert!(recorder.take().is_empty());
+    }
+
+    #[test]
+    fn released_when_it_goes() {
+        let (mut injector, recorder) = injector(0);
+        injector.handle(
+            &Command::Keys {
+                keys: vec![0x25],
+                pressed: true,
+            },
+            NOW,
+        );
+        drop(injector);
+        assert_eq!(recorder.take(), [key(0x25, true), key(0x25, false)]);
     }
 
     #[test]

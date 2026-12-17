@@ -215,7 +215,7 @@ fn prepare_folder(path: &Path, rights: &str) -> Result<()> {
         let mut aside = path.as_os_str().to_owned();
         aside.push(format!(".untrusted-{}", random_hex(4)));
         fs::rename(path, PathBuf::from(aside)).context(format_args!(
-            "moving away {}, which an unknown user created",
+            "moving away {}, which an unknown user created. If a program uses it, close that program or restart Windows",
             path.display()
         ))?;
     }
@@ -225,8 +225,8 @@ fn prepare_folder(path: &Path, rights: &str) -> Result<()> {
     )))
 }
 
-/// Resets the rights of an existing folder. Returns false if it, or something in it, belongs to somebody else than the
-/// system or the administrators.
+/// Resets the rights of an existing folder. Returns false if it is a link, or if it or something in it belongs to somebody
+/// else than the system or the administrators.
 fn take_over(path: &Path, descriptor: &SecurityDescriptor) -> Result<bool> {
     // The rights may exclude even administrators. Without these privileges, opening fails and says why.
     for privilege in [SE_TAKE_OWNERSHIP_NAME, SE_RESTORE_NAME, SE_BACKUP_NAME] {
@@ -234,11 +234,9 @@ fn take_over(path: &Path, descriptor: &SecurityDescriptor) -> Result<bool> {
     }
     // Not shared for deletion: nobody can replace the folder while it is being looked at.
     let folder = open_itself(path, READ_CONTROL.0 | WRITE_DAC.0 | WRITE_OWNER.0)?;
+    // A link to another place. Moved away like a folder of somebody else.
     if is_link(&folder)? {
-        return Err(Error::Other(format!(
-            "{} is a link to another place",
-            path.display()
-        )));
+        return Ok(false);
     }
     let current = SecurityDescriptor::of(&folder)?;
     if !current.belongs_to_system()? {
@@ -407,6 +405,38 @@ mod tests {
             .to_text()
             .unwrap()
             .ends_with(&descriptor.to_text().unwrap()));
+    }
+
+    #[test]
+    fn links_are_moved_away() {
+        let folder = TempFolder::new();
+        let (target, link) = (folder.path().join("elsewhere"), folder.path().join("data"));
+        fs::create_dir(&target).unwrap();
+        // Junctions need no privilege, but the standard library cannot make them.
+        let cmd = paths::system_folder().join("cmd.exe");
+        let line = format!(
+            "\"{}\" /d /c mklink /J \"{}\" \"{}\"",
+            cmd.display(),
+            link.display(),
+            target.display()
+        );
+        let mklink = crate::win::process::start_like_this(&cmd, &line).unwrap();
+        assert_eq!(mklink.wait(std::time::Duration::from_secs(20)), Some(0));
+        // Rights that whoever runs the tests can give.
+        prepare_folder(&link, "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)").unwrap();
+        assert!(
+            !is_link(&open_itself(&link, 0).unwrap()).unwrap(),
+            "a new folder in its place"
+        );
+        assert!(target.is_dir(), "what it pointed to is left alone");
+        let moved = fs::read_dir(folder.path()).unwrap().filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("data.untrusted-")
+        });
+        assert_eq!(moved.count(), 1);
     }
 
     #[test]

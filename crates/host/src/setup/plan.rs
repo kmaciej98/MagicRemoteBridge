@@ -43,7 +43,8 @@ pub trait Machine {
     fn previous(&self) -> Option<Previous>;
     /// Secures the folders and puts the new program next to the old one. The old one does not notice.
     fn prepare(&mut self) -> Result<()>;
-    /// Stops the service and closes everything else of the installed program.
+    /// Stops the service and closes everything else of the installed program. Until the service is registered again, Windows
+    /// does not restart it.
     fn stop(&mut self) -> Result<()>;
     /// Moves the old program aside and the new one in its place.
     fn swap(&mut self) -> Result<()>;
@@ -91,7 +92,10 @@ pub fn install(
         log::error!("The installation failed while {step:?}: {cause}");
         progress(Step::RollingBack);
         let undone = roll_back(machine, previous.as_ref(), &changes);
-        machine.clean_up();
+        // Otherwise the files that were moved aside may be all that is left of the old version.
+        if undone {
+            machine.clean_up();
+        }
         return Err(SetupError::Failed {
             step,
             cause,
@@ -145,7 +149,12 @@ fn roll_back(machine: &mut dyn Machine, previous: Option<&Previous>, changes: &C
         attempt("stopping", machine.stop());
         attempt("files", machine.swap_back());
     }
-    for &part in changes.parts.iter().rev() {
+    // Stopping has changed the service.
+    let mut parts = changes.parts.clone();
+    if changes.stopped && !parts.contains(&Part::Service) {
+        parts.insert(0, Part::Service);
+    }
+    for &part in parts.iter().rev() {
         let result = match previous {
             Some(previous) => machine.register(part, &previous.registration),
             None => machine.unregister(part),
@@ -206,6 +215,8 @@ mod tests {
         service_runs: bool,
         tray_runs: bool,
         settings: bool,
+        /// Windows starts the service again after a crash.
+        restarts: bool,
     }
 
     #[derive(Default)]
@@ -217,6 +228,8 @@ mod tests {
         /// The call that fails, after doing its work or before.
         fail_at: Option<usize>,
         fail_late: bool,
+        /// Always fails.
+        broken: Option<&'static str>,
     }
 
     impl FakePc {
@@ -238,11 +251,14 @@ mod tests {
                 start_with_windows,
             };
             pc.state.registered = PARTS.map(|part| (part, old.clone())).to_vec();
-            (pc.state.service_runs, pc.state.tray_runs) = (true, true);
+            (pc.state.service_runs, pc.state.tray_runs, pc.state.restarts) = (true, true, true);
             pc
         }
 
-        fn call(&mut self, change: impl FnOnce(&mut Self)) -> Result<()> {
+        fn call(&mut self, name: &str, change: impl FnOnce(&mut Self)) -> Result<()> {
+            if self.broken == Some(name) {
+                return Err(Error::Other("broken".into()));
+            }
             let fails = self.fail_at == Some(self.calls);
             self.calls += 1;
             if !fails || self.fail_late {
@@ -274,16 +290,19 @@ mod tests {
         }
 
         fn prepare(&mut self) -> Result<()> {
-            self.call(|pc| pc.staged = Some("new"))
+            self.call("prepare", |pc| pc.staged = Some("new"))
         }
 
         fn stop(&mut self) -> Result<()> {
-            self.call(|pc| (pc.state.service_runs, pc.state.tray_runs) = (false, false))
+            self.call("stop", |pc| {
+                (pc.state.service_runs, pc.state.tray_runs, pc.state.restarts) =
+                    (false, false, false);
+            })
         }
 
         fn swap(&mut self) -> Result<()> {
             assert!(!self.state.service_runs && self.staged.is_some());
-            self.call(|pc| {
+            self.call("swap", |pc| {
                 pc.aside = pc.state.program.take();
                 pc.state.program = pc.staged.take();
             })
@@ -291,7 +310,7 @@ mod tests {
 
         fn swap_back(&mut self) -> Result<()> {
             assert!(!self.state.service_runs);
-            self.call(|pc| {
+            self.call("swap_back", |pc| {
                 // If nothing was moved yet, the program that is there is the old one.
                 if pc.staged.is_none() {
                     pc.state.program = pc.aside.take();
@@ -301,7 +320,8 @@ mod tests {
 
         fn register(&mut self, part: Part, registration: &Registration) -> Result<()> {
             assert!(self.state.program.is_some());
-            self.call(|pc| {
+            self.call("register", |pc| {
+                pc.state.restarts |= part == Part::Service;
                 pc.state.registered.retain(|(p, _)| *p != part);
                 pc.state.registered.push((part, registration.clone()));
                 pc.state.registered.sort_by_key(|(p, _)| *p as u8);
@@ -309,17 +329,20 @@ mod tests {
         }
 
         fn unregister(&mut self, part: Part) -> Result<()> {
-            self.call(|pc| pc.state.registered.retain(|(p, _)| *p != part))
+            self.call("unregister", |pc| {
+                pc.state.restarts &= part != Part::Service;
+                pc.state.registered.retain(|(p, _)| *p != part);
+            })
         }
 
         fn start_service(&mut self) -> Result<()> {
             assert!(self.find(Part::Service).is_some() && self.state.program.is_some());
-            self.call(|pc| pc.state.service_runs = true)
+            self.call("start_service", |pc| pc.state.service_runs = true)
         }
 
         fn start_tray(&mut self) -> Result<()> {
             assert!(self.state.service_runs, "the service starts it");
-            self.call(|pc| pc.state.tray_runs = true)
+            self.call("start_tray", |pc| pc.state.tray_runs = true)
         }
 
         fn clean_up(&mut self) {
@@ -328,12 +351,12 @@ mod tests {
 
         fn remove_settings(&mut self) -> Result<()> {
             assert!(!self.state.service_runs);
-            self.call(|pc| pc.state.settings = false)
+            self.call("remove_settings", |pc| pc.state.settings = false)
         }
 
         fn remove_files(&mut self) -> Result<()> {
             assert!(!self.state.service_runs);
-            self.call(|pc| pc.state.program = None)
+            self.call("remove_files", |pc| pc.state.program = None)
         }
     }
 
@@ -348,6 +371,7 @@ mod tests {
             service_runs: true,
             tray_runs: true,
             settings: true,
+            restarts: true,
         }
     }
 
@@ -413,6 +437,17 @@ mod tests {
                 assert_eq!(failures, 3 + PARTS.len() + 1);
             }
         }
+    }
+
+    #[test]
+    fn what_cannot_be_undone_is_kept() {
+        let mut pc = FakePc::with_old_version(true);
+        (pc.fail_at, pc.broken) = (Some(6), Some("swap_back"));
+        match install(&mut pc, "2", &mut |_| {}) {
+            Err(SetupError::Failed { undone, .. }) => assert!(!undone),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(pc.aside, Some("old"), "the old version is still there");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, TryLockError},
 };
 
 use windows::{
@@ -25,6 +25,8 @@ use windows::{
 use crate::{error::Context, paths, win, Result, NAME};
 
 const MAX_SIZE: u64 = 1024 * 1024;
+/// Earlier files that are kept, as `name.1.log` (the newest) and so on.
+const OLD_FILES: u32 = 3;
 /// The message file of the event log source knows the numbers 1 to 1000.
 const EVENT_ID: u32 = 1;
 
@@ -68,7 +70,15 @@ fn set(log: Log) {
 
 /// Use the macros. Without a log, which is the case in tests and in the settings window, this does nothing.
 pub fn write(level: Level, text: fmt::Arguments) {
-    match &mut *LOG.lock().unwrap_or_else(PoisonError::into_inner) {
+    write_to(
+        &mut LOG.lock().unwrap_or_else(PoisonError::into_inner),
+        level,
+        text,
+    );
+}
+
+fn write_to(log: &mut Option<Log>, level: Level, text: fmt::Arguments) {
+    match log {
         Some(Log::File(file)) => {
             file.write(level, text);
             if level == Level::Error {
@@ -87,10 +97,14 @@ pub fn log_panics() {
             .location()
             .map(ToString::to_string)
             .unwrap_or_default();
-        error!(
-            "Internal error in {place}: {}",
-            panic.payload_as_str().unwrap_or("unknown")
-        );
+        let payload = panic.payload_as_str().unwrap_or("unknown");
+        let text = format_args!("Internal error in {place}: {payload}");
+        // The panic may have happened while the log was being written. Waiting for it would never end.
+        match LOG.try_lock() {
+            Ok(mut log) => write_to(&mut log, Level::Error, text),
+            Err(TryLockError::Poisoned(log)) => write_to(&mut log.into_inner(), Level::Error, text),
+            Err(TryLockError::WouldBlock) => eprintln!("{text}"),
+        }
     }));
 }
 
@@ -130,7 +144,7 @@ fn report_event(text: &str) {
     }
 }
 
-/// Starts again when it gets too long, and keeps the previous file.
+/// Starts again when it gets too long, and keeps a few previous files.
 struct LogFile {
     path: PathBuf,
     rights: Option<&'static str>,
@@ -153,7 +167,11 @@ impl LogFile {
     /// A log that cannot be written is no reason to stop working, so errors are ignored here.
     fn write(&mut self, level: Level, text: fmt::Arguments) {
         if self.size > MAX_SIZE {
-            let _ = fs::rename(&self.path, self.path.with_extension("old.log"));
+            for number in (1..OLD_FILES).rev() {
+                let older = self.path.with_extension(format!("{}.log", number + 1));
+                let _ = fs::rename(self.path.with_extension(format!("{number}.log")), older);
+            }
+            let _ = fs::rename(&self.path, self.path.with_extension("1.log"));
             if let Ok(file) = open(&self.path, self.rights) {
                 self.file = file;
             }
@@ -190,14 +208,18 @@ mod tests {
         log.write(Level::Info, format_args!("first\r\nfake entry"));
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1);
         let long = "x".repeat(100_000);
-        for _ in 0..25 {
+        for _ in 0..60 {
             log.write(Level::Warning, format_args!("{long}"));
         }
         log.write(Level::Error, format_args!("last"));
         assert!(fs::read_to_string(&path)
             .unwrap()
             .ends_with("ERROR last\r\n"));
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+        assert_eq!(
+            fs::read_dir(folder.path()).unwrap().count(),
+            1 + OLD_FILES as usize
+        );
+        assert!(path.with_extension("3.log").exists());
         for file in fs::read_dir(folder.path()).unwrap() {
             assert!(file.unwrap().metadata().unwrap().len() < MAX_SIZE + 200_000);
         }
