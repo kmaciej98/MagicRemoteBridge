@@ -1,5 +1,6 @@
 [package]
 name = "mrb-tv"
+description = "Builds the TV package and talks to the TV over SSH"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -8,3 +9,20 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = "1.1.11"
+mrb-link = { path = "../link" }
+russh = { version = "0.66.2", default-features = false, features = [
+    "cipher-aes-ctr",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "key-ecdsa",
+    "key-encryption",
+    "key-rsa",
+    "ring",
+] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.151"
+tar = { version = "0.4.47", default-features = false }
+thiserror = "2.0.21"
+tokio = { version = "1.49.0", features = ["net", "rt-multi-thread", "time"] }
