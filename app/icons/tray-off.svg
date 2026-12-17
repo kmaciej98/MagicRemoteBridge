@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Tray icon while no TV is connected: an outline, so that the state does not depend on colour alone -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect width="16" height="16" rx="3.6" fill="#70757f"/>
+  <path d="M4 3.4 L12.8 7.6 L8.8 8.9 L7.3 12.9 Z" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/>
+</svg>

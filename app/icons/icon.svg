@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b6cf0"/>
+      <stop offset="1" stop-color="#3a46c4"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#background)"/>
+  <!-- A screen, and the pointer that reaches it -->
+  <rect x="45" y="61" width="166" height="108" rx="18" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="15"/>
+  <path d="M100 92 L212 148 L160 164 L140 216 Z" fill="#fff" stroke="#4350d2" stroke-width="34" stroke-linejoin="round"/>
+  <path d="M100 92 L212 148 L160 164 L140 216 Z" fill="#fff" stroke="#fff" stroke-width="10" stroke-linejoin="round"/>
+</svg>

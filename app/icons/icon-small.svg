@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- For 16 to 24 pixels, where the details of icon.svg would blur -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect width="16" height="16" rx="3.6" fill="#4655dc"/>
+  <path d="M4 3.4 L12.8 7.6 L8.8 8.9 L7.3 12.9 Z" fill="#fff" stroke="#fff" stroke-width="1" stroke-linejoin="round"/>
+</svg>

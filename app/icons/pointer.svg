@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Coloured body, white band, dark edge: at least one of them stands out on any background.
+     The hot spot is the outer tip of the dark edge, see scripts/icons.mjs. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <g stroke-linejoin="round">
+    <path id="arrow" d="M30 28 L204 118 L112 144 L76 232 Z" fill="none" stroke="#12142b" stroke-width="46"/>
+    <path d="M30 28 L204 118 L112 144 L76 232 Z" fill="none" stroke="#fff" stroke-width="32"/>
+    <path d="M30 28 L204 118 L112 144 L76 232 Z" fill="#4655dc" stroke="#4655dc" stroke-width="4"/>
+  </g>
+</svg>

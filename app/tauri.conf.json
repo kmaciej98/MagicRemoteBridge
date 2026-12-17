@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MagicRemoteBridge",
+  "identifier": "io.github.kmaciej98.magicremotebridge",
+  "build": {
+    "frontendDist": "ui/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "publisher": "kmaciej98",
+    "copyright": "Copyright 2026 kmaciej98",
+    "icon": ["icons/icon.ico"]
+  }
+}

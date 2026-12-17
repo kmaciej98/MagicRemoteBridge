@@ -1,0 +1,106 @@
+# MagicRemoteBridge
+
+Control a Windows PC with the remote of your LG TV. The PC is connected to the TV with HDMI; you point the remote at the
+screen and the Windows cursor follows. Click, scroll, type with the TV keyboard, pause a film, all from the sofa.
+
+- Pointer, click, right click (hold OK), dragging, wheel, all buttons, TV keyboard
+- Smooth pointer movement and a large cursor that you can see from the sofa; your own cursor comes back when you use a mouse
+- Works in administrator windows, in permission prompts and on the Windows logon screen
+- Every button can press keys, a mouse button, or run a command
+- Wakes the PC up, and shuts it down after asking
+- One setup file. Nothing else to install, no command line
+
+## Requirements
+
+- Windows 10 or 11, 64-bit
+- LG TV with webOS TV 4 or newer (models from 2018 on) and a remote with a pointer
+- TV and PC in the same network, and the PC connected to the TV with HDMI
+- A free [LG developer account](https://webostv.developer.lge.com), because the TV only accepts apps from outside the LG
+  store in Developer Mode
+
+## Install
+
+1. Download `MagicRemoteBridge-Setup.exe` from the [releases](https://github.com/kmaciej98/MagicRemoteBridge/releases),
+   open it and choose **Install**. The program is not signed, so Windows SmartScreen may warn you: choose **More info**,
+   then **Run anyway**.
+2. The settings open and ask for your TV.
+
+To update, open the newer setup file. Your settings stay.
+
+## Add a TV
+
+On the TV:
+
+1. Install the app **Developer Mode** from LG Content Store, open it and sign in with your LG developer account.
+2. Turn on **Dev Mode Status**. The TV restarts.
+3. Open the app again and turn on **Key Server**.
+
+On the PC:
+
+4. Enter the address of the TV and the passphrase that the Developer Mode app shows, then choose **Connect**. You find
+   the address on the TV in the network settings.
+5. Choose the HDMI input that the PC is connected to, and **Install on TV**.
+
+From now on, open **MagicRemoteBridge** on the TV. It shows the picture of the PC, and the remote controls it.
+
+If the address of the PC changes later, the settings tell you to install the app on the TV again. A fixed address for the
+PC in your router avoids that.
+
+### If something does not work
+
+| What you see | What helps |
+|---|---|
+| The TV does not answer | The TV must be on and in the same network as the PC. Check the address |
+| Key Server is off | Open the Developer Mode app on the TV and turn on Key Server |
+| The picture stays black | Check the HDMI input. If it is right, turn off *Show the HDMI picture directly* in *Advanced* |
+| The app disappeared from the TV | Developer Mode expired. Turn it on again and install the app again |
+| The TV app cannot find the PC | Look at the status at the top of the settings. Other security programs may block the port, 41230 by default |
+
+## Security
+
+- TV and PC know each other by a secret key that is made on your PC and delivered with the TV app. Nobody without that key
+  can send input, and everything between TV and PC is encrypted (ECDH P-256, AES-256-GCM). The details are in
+  [docs/protocol.md](docs/protocol.md).
+- The firewall rule lets in connections from your local network only.
+- The program runs as a Windows service, because only a service can reach the logon screen and permission prompts. Commands
+  that you bind to buttons run as the user who is logged on, not as the system.
+- Keys and settings are in `%ProgramData%\MagicRemoteBridge`, readable for administrators only.
+- The program collects nothing and talks to nobody but your TV.
+
+Anybody who holds the remote controls the PC while the app is open. Treat it like a wireless keyboard.
+
+## Uninstall
+
+In Windows: *Settings > Apps > Installed apps > MagicRemoteBridge*. The app on the TV can be removed before that in the
+settings of the program, or later on the TV.
+
+## Build
+
+You need [Rust](https://rustup.rs) with the MSVC tools, and [Node.js](https://nodejs.org) 22 or newer.
+
+```powershell
+.\build.ps1
+```
+
+The result is `dist\MagicRemoteBridge-Setup.exe`. How it all works is in [docs/architecture.md](docs/architecture.md).
+
+To look at the user interface in a browser, without the program:
+
+```powershell
+cd app\ui
+npm ci
+npm run dev
+```
+
+Then open <http://localhost:5173/?scene=connected>. The other scenes are listed in `app/ui/src/fake.ts`.
+
+## Licence
+
+Copyright 2026 kmaciej98
+
+Licensed under the [Apache License 2.0](LICENSE). If you pass the program on, changed or not, keep the [NOTICE](NOTICE)
+file with the name of the author. The licences of the libraries in it are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+
+This is an unofficial project. It is not affiliated with, endorsed or supported by LG Electronics. LG and webOS are
+trademarks of LG Electronics Inc. Windows is a trademark of Microsoft Corporation.
