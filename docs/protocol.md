@@ -19,7 +19,8 @@ network can always do is to interrupt the connection.
 
 ## Transport
 
-WebSocket (RFC 6455) over TCP, the TV is the client. The default port is 41230, the path is `/`. TLS is not possible: the
+WebSocket (RFC 6455) over TCP, the TV is the client. The default port is 41230, the path is `/`. The browser of the TV refuses
+some ports, the "bad ports" of the Fetch standard; `mrb_link::tv_can_use_port` tells which. TLS is not possible: the
 browser in the TV offers no way to accept a certificate that no public authority has signed.
 
 - Every message is one binary WebSocket message. Anything else ends the connection, except for a close message.
@@ -99,8 +100,8 @@ AES-256-GCM without additional data. The nonce has 12 bytes: the number of the m
 not transmitted. A message that is changed, missing, repeated or out of order therefore fails to decrypt, and that ends the
 connection. After 2^32 messages in one direction the connection ends as well.
 
-The content is always 8 bytes, so a message has 24 bytes with its tag. The equal length hides whether somebody is typing or
-pointing. The first byte is the type, then follow the fields, and the rest is zero. A receiver ends the connection if the type is
+The content is always 8 bytes, so a message has 24 bytes with its tag. The equal length keeps the content of a message to itself,
+but not everything about it: when messages are sent, and how many, still shows when the user is pointing and when typing. The first byte is the type, then follow the fields, and the rest is zero. A receiver ends the connection if the type is
 unknown, a field has a value that is not allowed, or the rest is not zero.
 
 | Type | Name | Sender | Fields |
@@ -142,6 +143,19 @@ what to do:
 | 4002 | The PC speaks another version. The app has to be installed again from the PC |
 
 These codes are not authenticated. The TV uses them only to choose a text.
+
+## Limits
+
+What the protocol does not protect against:
+
+- **Pairing.** The pairing key reaches the TV inside the app package, over the SSH connection of the TV's Developer Mode. The PC
+  accepts the host key of the TV the first time it sees it, so an active attacker in the network at that moment can pose as
+  the TV and take the key. Later installations check that the host key is still the same.
+- **The TV itself.** Whoever can log in to the Developer Mode SSH of the TV can read the key from the installed app. While Key
+  Server is on in the Developer Mode app, anybody in the network can download the private SSH key of the TV, and it is protected
+  only by the short passphrase that the app shows. Turn Key Server off once the TV is paired.
+- **Traffic analysis.** See above: the timing of the messages is visible.
+- **Interruption.** Anybody who can drop packets can end the connection.
 
 ## Changes
 

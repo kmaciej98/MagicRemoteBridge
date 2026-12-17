@@ -13,16 +13,26 @@ function buttons(): { buttons: Buttons; sent: string[] } {
 
 test("only keys that repeat on a PC are repeated", () => {
   const { buttons: b, sent } = buttons();
-  for (const code of [39, 39, 403, 403]) b.down(code);
+  for (const code of [39, 39, 403, 403]) b.down(code, sent.length > 0 && code !== 403);
+  b.down(403, true);
   b.up(39);
   b.up(403);
-  assert.deepEqual(sent, ["39+", "39+", "403+", "39-", "403-"]);
+  assert.deepEqual(sent, ["39+", "39+", "403+", "403-", "403+", "39-", "403-"]);
+});
+
+test("a key that was not released is released before it is pressed again", () => {
+  const { buttons: b, sent } = buttons();
+  b.down(406, false);
+  b.down(406, false);
+  b.down(37, false);
+  b.down(37, false);
+  assert.deepEqual(sent, ["406+", "406-", "406+", "37+", "37-", "37+"]);
 });
 
 test("everything pressed is released, once", () => {
   const { buttons: b, sent } = buttons();
-  b.down(38);
-  b.down(461);
+  b.down(38, false);
+  b.down(461, false);
   b.releaseAll();
   b.up(38);
   b.releaseAll();
@@ -31,7 +41,7 @@ test("everything pressed is released, once", () => {
 
 test("codes that are no buttons are ignored", () => {
   const { buttons: b, sent } = buttons();
-  for (const code of [0, 229, 1536, 1537]) b.down(code);
+  for (const code of [0, -1, 229, 1536, 1537, 65536]) b.down(code, false);
   b.up(13);
   assert.deepEqual(sent, []);
 });

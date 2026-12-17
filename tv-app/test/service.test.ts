@@ -3,7 +3,7 @@
 // Runs the background service with a replacement for the library that the TV provides.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,11 +18,16 @@ const folder = mkdtempSync(join(tmpdir(), "mrb-service-"));
 const methods = new Map<string, Handler>();
 const calls: [string, Payload][] = [];
 let powerState: string;
+let frontApp: string | undefined;
+let launchWorks: boolean;
 
 /** What the TV answers. */
 function answer(uri: string): Payload {
   if (uri.endsWith("/getPowerState")) return { returnValue: true, state: powerState };
-  if (uri.endsWith("/getForegroundAppInfo")) return { returnValue: true, appId: "com.example.film" };
+  if (uri.endsWith("/getForegroundAppInfo")) {
+    return frontApp ? { returnValue: true, appId: frontApp } : { returnValue: false, errorText: "Denied method call" };
+  }
+  if (uri.endsWith("/launch") && !launchWorks) return { returnValue: false, errorText: "Developer Mode is off" };
   if (uri.endsWith("/cancel")) return { returnValue: false, errorText: "No such activity" };
   return { returnValue: true };
 }
@@ -50,6 +55,7 @@ before(async () => {
   });
   await build({ stdin: { contents: "module.exports = globalThis.FakeService;" }, outfile: library, format: "cjs" });
   Object.assign(globalThis, { FakeService });
+  mkdirSync(join(folder, "state"));
   createRequire(import.meta.url)(join(folder, "service.js"));
 });
 
@@ -58,6 +64,9 @@ after(() => rmSync(folder, { recursive: true }));
 beforeEach(() => {
   calls.length = 0;
   powerState = "Active";
+  frontApp = "com.example.film";
+  launchWorks = true;
+  rmSync(stateFile, { force: true });
 });
 
 function request(method: string, payload: Payload): Promise<Payload> {
@@ -65,8 +74,23 @@ function request(method: string, payload: Payload): Promise<Payload> {
 }
 
 const launched = (): unknown[] => calls.filter(([uri]) => uri.endsWith("/launch")).map(([, { id }]) => id);
-const lastExtension = (hoursAgo: number): void =>
-  writeFileSync(join(folder, "last-extension"), String(Date.now() - hoursAgo * 3600 * 1000));
+const stateFile = join(folder, "state", "last-extension");
+const lastExtension = (hoursAgo: number): void => writeFileSync(stateFile, String(Date.now() - hoursAgo * 3600 * 1000));
+
+/** Lets an extension run that brings an app back after some seconds. */
+async function extendWithTimers(): Promise<void> {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const done = request("extendDeveloperMode", {});
+    for (let i = 0; i < 20; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      mock.timers.tick(1000);
+    }
+    await done;
+  } finally {
+    mock.timers.reset();
+  }
+}
 
 test("nonsense is refused instead of being sent", async () => {
   const good = { mac: "00:11:22:33:44:55", broadcast: "192.168.1.255" };
@@ -117,12 +141,35 @@ test("somebody who is watching is disturbed only if it has to be", async () => {
   assert.deepEqual(launched(), []);
 
   lastExtension(31);
-  mock.timers.enable({ apis: ["setTimeout"] });
-  const done = request("extendDeveloperMode", {});
-  while (launched().length === 0) await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
-  mock.timers.tick(5000);
-  await done;
-  mock.timers.reset();
+  await extendWithTimers();
   assert.deepEqual(launched(), ["com.palmdts.devmode", "com.example.film"]);
+});
+
+test("LG's app is not left in front of somebody who is watching", async () => {
+  frontApp = undefined;
+  lastExtension(31);
+  await request("extendDeveloperMode", {});
+  assert.deepEqual(launched(), []);
+  // At the last moment this app comes to the front instead of the one that was there.
+  lastExtension(43);
+  await extendWithTimers();
+  assert.deepEqual(launched(), ["com.palmdts.devmode", "io.github.kmaciej98.magicremotebridge"]);
+});
+
+test("an extension that failed is not remembered", async () => {
+  powerState = "Screen Off";
+  launchWorks = false;
+  await request("extendDeveloperMode", {});
+  assert.equal(launched().length, 1);
+  assert.equal(existsSync(stateFile), false);
+  launchWorks = true;
+  await request("extendDeveloperMode", {});
+  assert.ok(Number(readFileSync(stateFile, "utf8")) > Date.now() - 60000);
+});
+
+test("the service runs on the Node.js of old TVs", () => {
+  const service = readFileSync(fileURLToPath(new URL("../dist/service/service.js", import.meta.url)), "utf8");
+  // Node.js 8 knows the modules only by their plain names. The file is there after `npm run build`.
+  assert.doesNotMatch(service, /require\(["']node:/);
+  assert.match(service, /require\("dgram"\)/);
 });

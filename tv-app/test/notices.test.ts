@@ -83,14 +83,37 @@ test("first comes a message, then a dialog, and both go away with the problem", 
   mock.timers.reset();
 });
 
-test("a dialog that was closed stays closed", () => {
+test("a dialog that was closed comes back when the user presses something, or after a while", () => {
   const { screen, notices } = setUp();
   screen.onChange = () => notices.update("unreachable");
   notices.update("unreachable");
   mock.timers.tick(12000);
   screen.press(texts.close);
-  mock.timers.tick(600000);
+  assert.equal(screen.message, texts.unreachable.message);
+  mock.timers.tick(60000);
   assert.deepEqual([screen.message, screen.dialog], [undefined, undefined]);
+  notices.attention();
+  assert.equal((screen.dialog as Dialog | undefined)?.title, texts.unreachable.title);
+  screen.press(texts.close);
+  mock.timers.tick(5 * 60000 - 1);
+  assert.equal(screen.dialog, undefined);
+  mock.timers.tick(1);
+  assert.ok(screen.dialog);
+  mock.timers.reset();
+});
+
+test("a message does not stay on the screen for long, and comes back when the user presses something", () => {
+  const { screen, notices } = setUp();
+  notices.update("noSignal", true);
+  notices.attention();
+  assert.equal(screen.message, undefined);
+  mock.timers.tick(2500);
+  assert.equal(screen.message, "No signal on HDMI 3");
+  mock.timers.tick(60000);
+  assert.equal(screen.message, undefined);
+  notices.attention();
+  assert.equal(screen.message, "No signal on HDMI 3");
+  assert.equal(screen.dialog, undefined);
   mock.timers.reset();
 });
 
@@ -122,8 +145,9 @@ test("waking is only offered when it can help", () => {
 test("while the PC is connected there is no dialog", () => {
   const { screen, notices } = setUp();
   notices.update("noSignal", true);
-  mock.timers.tick(60000);
+  mock.timers.tick(30000);
   assert.equal(screen.message, "No signal on HDMI 3");
+  mock.timers.tick(300000);
   assert.equal(screen.dialog, undefined);
   mock.timers.reset();
 });

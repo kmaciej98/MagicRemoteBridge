@@ -27,7 +27,8 @@ pub struct TvAppSettings {
     pub hdmi_input: u8,
     pub wake: Vec<WakeTarget>,
     pub long_press_ms: u32,
-    /// The PC is connected to the TV directly, not through a receiver.
+    /// The PC is connected directly to the TV, with no receiver or soundbar in between. Then a missing signal means that the
+    /// PC is off or asleep, otherwise it says nothing. The picture is the same either way.
     pub direct_hdmi: bool,
     pub extend_dev_mode: bool,
 }
@@ -94,8 +95,10 @@ fn pack(settings: &TvAppSettings, version: &str) -> std::io::Result<Vec<u8>> {
     )?;
 
     let service = format!("usr/palm/services/{SERVICE_ID}");
-    // The service remembers there when it has extended Developer Mode, and does not run as the owner of the files.
-    data.folder(&service, 0o777)?;
+    data.folder(&service, 0o755)?;
+    // The only place where the service writes: when it has extended Developer Mode. It does not run as the owner of the files.
+    // Nothing in it is ever run.
+    data.folder(&format!("{service}/state"), 0o777)?;
     for (name, content) in SERVICE_FILES {
         data.file(&format!("{service}/{name}"), content)?;
     }
@@ -352,11 +355,12 @@ mod tests {
                 assert!(order[..i].contains(&format!("{parent}/")), "{name}");
             }
             assert_eq!(name.ends_with('/'), data[name].is_folder);
-            let expected = if data[name].is_folder { 0o755 } else { 0o644 };
-            assert!(
-                data[name].mode == expected || name.ends_with(".service/"),
-                "{name}"
-            );
+            let expected = match (data[name].is_folder, name.ends_with(".service/state/")) {
+                (true, true) => 0o777,
+                (true, false) => 0o755,
+                (false, _) => 0o644,
+            };
+            assert!(data[name].mode == expected, "{name}");
         }
 
         let json = |path: &str| -> Value { serde_json::from_slice(&data[path].content).unwrap() };

@@ -135,6 +135,17 @@ test("deliberate movement goes on while a button is pressed", () => {
   assert.ok(moved > still * 0.7, `${moved} of ${still}`);
 });
 
+test("buttons pressed again and again do not stop deliberate movement", () => {
+  const motion = new Motion();
+  const sum = { dx: 0 };
+  // A key that repeats every 50 ms, while the hand turns at a speed that moves the cursor.
+  for (let n = 0; n < 100; n++) {
+    if (n % 5 === 0) motion.shake(n * 10);
+    sum.dx += motion.update({ gyroscope: { x: 0, y: 0, z: -20 * DEGREE }, orientation: LEVEL, time: n * 10 }).dx;
+  }
+  assert.ok(sum.dx > 300, `${sum.dx}`);
+});
+
 test("uneven arrival of the samples does not change the distance", () => {
   const even = run(turn(0, -30), 2).dx;
   const uneven = run(turn(0, -30), 2, { arrival: (n) => Math.floor(n / 4) * 40 }).dx;

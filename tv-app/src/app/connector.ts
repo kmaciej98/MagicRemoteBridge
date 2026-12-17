@@ -15,8 +15,10 @@ export interface ConnectorEvents {
 
 export type Open = (address: string, events: LinkEvents) => Promise<Link>;
 
-/** Between two rounds through all addresses. The last one is repeated. */
+/** Between two rounds through all addresses, and before connecting again after a connection that did not last. */
 const DELAYS_MS = [1000, 1000, 2000, 3000, 5000];
+/** A connection that lasted this long was fine, so the next one is tried at once when it ends. */
+const LASTING_MS = 10000;
 const LAST_ADDRESS = "lastAddress";
 
 /** Keeps a connection to the PC for as long as it is started. */
@@ -28,17 +30,23 @@ export class Connector {
   private run = 0;
   private running = false;
   private link: Link | undefined;
+  private readonly now: () => number;
+  private connectedAt = 0;
+  /** Connections in a row that ended soon after they were made. */
+  private shortLinks = 0;
 
-  constructor(addresses: string[], open: Open, events: ConnectorEvents) {
+  /** `now` gives the time in ms. */
+  constructor(addresses: string[], open: Open, events: ConnectorEvents, now = () => performance.now()) {
     this.addresses = addresses;
     this.open = open;
     this.events = events;
+    this.now = now;
   }
 
   start(): void {
     if (this.running) return;
     this.running = true;
-    void this.connect(++this.run);
+    void this.connect(++this.run, 0);
   }
 
   stop(): void {
@@ -47,8 +55,10 @@ export class Connector {
     this.link?.close();
   }
 
-  private async connect(run: number): Promise<void> {
+  private async connect(run: number, waitMs: number): Promise<void> {
     for (let round = 0; ; round++) {
+      if (waitMs > 0) await sleep(waitMs);
+      if (run !== this.run) return;
       let problem: ConnectionProblem = "unreachable";
       for (const address of this.ordered()) {
         try {
@@ -56,13 +66,12 @@ export class Connector {
           return;
         } catch (error) {
           if (run !== this.run) return;
-          if (!(error instanceof LinkError)) throw error;
-          if (error.reason !== "lost") problem = "pairing";
+          // Anything else, such as a port that the browser refuses, is just as much a failed attempt.
+          if (error instanceof LinkError && error.reason !== "lost") problem = "pairing";
         }
       }
       this.events.failed(problem);
-      await sleep(DELAYS_MS[Math.min(round, DELAYS_MS.length - 1)] ?? 0);
-      if (run !== this.run) return;
+      waitMs = delay(round);
     }
   }
 
@@ -84,6 +93,7 @@ export class Connector {
     }
     state = "announced";
     this.link = link;
+    this.connectedAt = this.now();
     remember(address);
     this.events.connected(link);
   }
@@ -91,7 +101,10 @@ export class Connector {
   private lost(run: number): void {
     this.link = undefined;
     this.events.disconnected();
-    if (run === this.run) void this.connect(run);
+    // A PC that accepts the connection and drops it again must not be asked as fast as the network allows.
+    const lasted = this.now() - this.connectedAt >= LASTING_MS;
+    this.shortLinks = lasted ? 0 : this.shortLinks + 1;
+    if (run === this.run) void this.connect(run, lasted ? 0 : delay(this.shortLinks - 1));
   }
 
   private ordered(): string[] {
@@ -115,6 +128,10 @@ function remembered(): string | null {
   } catch {
     return null;
   }
+}
+
+function delay(attempt: number): number {
+  return DELAYS_MS[Math.min(attempt, DELAYS_MS.length - 1)] ?? 0;
 }
 
 function sleep(ms: number): Promise<void> {

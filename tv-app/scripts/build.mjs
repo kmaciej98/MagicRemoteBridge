@@ -6,9 +6,9 @@ import { cpSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
-/** webOS TV 4 is the oldest supported one: Chromium 53 for the app, and an old Node.js for the service. */
+/** webOS TV 4 is the oldest supported one: Chromium 53 for the app, Node.js 8 for the service. */
 export const APP_TARGET = "chrome53";
-const SERVICE_TARGET = "es2015";
+const SERVICE_TARGET = "node8";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 

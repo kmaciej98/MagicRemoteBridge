@@ -29,7 +29,9 @@ const READY = 0x00;
 const PING = 0x01;
 const PONG = 0x02;
 
-export function encode(frame: Frame<TvMessage>): Uint8Array {
+/** Returns `undefined` for a message that cannot be sent: a character that is half of a surrogate pair. */
+export function encode(frame: Frame<TvMessage>): Uint8Array | undefined {
+  if (typeof frame === "object" && frame.message.type === "text" && !isCharacter(frame.message.char)) return undefined;
   const block = new Uint8Array(BLOCK);
   const view = new DataView(block.buffer);
   if (frame === "ready") block[0] = READY;
@@ -43,8 +45,8 @@ function encodeMessage(message: TvMessage, view: DataView): void {
   switch (message.type) {
     case "move":
       view.setUint8(0, 0x10);
-      view.setInt16(1, message.dx);
-      view.setInt16(3, message.dy);
+      view.setInt16(1, int16(message.dx));
+      view.setInt16(3, int16(message.dy));
       break;
     case "button":
       view.setUint8(0, 0x11);
@@ -55,16 +57,16 @@ function encodeMessage(message: TvMessage, view: DataView): void {
       break;
     case "wheel":
       view.setUint8(0, 0x13);
-      view.setInt16(1, message.delta);
+      view.setInt16(1, int16(message.delta));
       break;
     case "key":
       view.setUint8(0, 0x14);
-      view.setUint16(1, message.code);
+      view.setUint16(1, clamp(message.code, 0, 0xffff));
       view.setUint8(3, Number(message.pressed));
       break;
     case "text":
       view.setUint8(0, 0x15);
-      view.setUint32(1, message.char.codePointAt(0) ?? 0);
+      view.setUint32(1, message.char.codePointAt(0)!);
       break;
     case "pointerVisible":
       view.setUint8(0, 0x16);
@@ -74,6 +76,21 @@ function encodeMessage(message: TvMessage, view: DataView): void {
       view.setUint8(0, 0x17);
       break;
   }
+}
+
+/** One Unicode scalar value: a whole character, never half of a surrogate pair. */
+function isCharacter(text: string): boolean {
+  const code = text.codePointAt(0);
+  return code !== undefined && text.length === (code > 0xffff ? 2 : 1) && (code < 0xd800 || code > 0xdfff);
+}
+
+/** Too much movement becomes as much as fits, instead of wrapping around to the other direction. */
+function int16(value: number): number {
+  return clamp(value, -0x8000, 0x7fff);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(Math.round(value) || 0, min), max);
 }
 
 /** Throws if the block is not exactly what the PC may send. */

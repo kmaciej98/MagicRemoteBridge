@@ -57,19 +57,66 @@ export function subscribe(uri: string, parameters: object, onReply: (reply: Repl
   };
 }
 
-export function call(uri: string, parameters: object = {}): Promise<Reply> {
+/** How long a service gets for its answer. */
+const CALL_TIMEOUT_MS = 10000;
+/** After an error a subscription is made again, but not at once, in case the service is starting. */
+const RENEW_AFTER_MS = 3000;
+
+/** Calls a method once. An error, also no answer in time, is an answer with `returnValue: false`. */
+export function call(uri: string, parameters: object = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<Reply> {
   return new Promise((resolve) => {
-    const subscription = subscribe(uri, parameters, (reply) => {
+    const finish = (reply: Reply): void => {
+      clearTimeout(timer);
       subscription.cancel();
       resolve(reply);
-    });
+    };
+    const timer = setTimeout(() => finish({ returnValue: false, errorText: "No answer in time" }), timeoutMs);
+    const subscription = subscribe(uri, parameters, finish);
   });
+}
+
+/**
+ * A subscription that is made again when the service reports an error, which it also does when it was restarted. Error
+ * replies are not passed on.
+ */
+export class LastingSubscription {
+  private readonly uri: string;
+  private readonly parameters: object;
+  private readonly onReply: (reply: Reply) => void;
+  private subscription: Subscription | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(uri: string, parameters: object, onReply: (reply: Reply) => void) {
+    this.uri = uri;
+    this.parameters = parameters;
+    this.onReply = onReply;
+  }
+
+  /** Subscribes, or subscribes again, because a service may have ended a subscription without saying so. */
+  renew(): void {
+    this.cancel();
+    this.subscription = subscribe(this.uri, this.parameters, (reply) => {
+      if (reply.returnValue !== false) {
+        this.onReply(reply);
+      } else if (this.timer === undefined) {
+        this.timer = setTimeout(() => this.renew(), RENEW_AFTER_MS);
+      }
+    });
+  }
+
+  cancel(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.subscription?.cancel();
+  }
 }
 
 function parse(json: string): Reply {
   try {
-    return JSON.parse(json) as Reply;
+    const reply: unknown = JSON.parse(json);
+    if (typeof reply === "object" && reply !== null && !Array.isArray(reply)) return reply as Reply;
   } catch {
-    return { returnValue: false, errorText: "The answer is not JSON" };
+    // Like any other answer that is not an object.
   }
+  return { returnValue: false, errorText: "The answer is not a JSON object" };
 }

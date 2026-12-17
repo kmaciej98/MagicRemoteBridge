@@ -12,9 +12,16 @@ export class Buttons {
     this.send = send;
   }
 
-  down(code: number): void {
-    if (code === 0 || code === Key.Unidentified || code === Key.PointerShown || code === Key.PointerHidden) return;
-    if (this.pressed.has(code) && REPEATING.indexOf(code) < 0) return;
+  /** `repeat` says that the key is held and the browser repeats it. */
+  down(code: number, repeat: boolean): void {
+    if (code <= 0 || code > 0xffff || code === Key.Unidentified || code === Key.PointerShown || code === Key.PointerHidden) {
+      return;
+    }
+    if (this.pressed.has(code)) {
+      if (repeat && REPEATING.indexOf(code) < 0) return;
+      // A new press of a key that is still down: the TV did not report that it was released.
+      if (!repeat) this.up(code);
+    }
     this.pressed.add(code);
     this.send({ type: "key", code, pressed: true });
   }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { subscribe } from "./webos.ts";
+import { LastingSubscription } from "./webos.ts";
 
 /** Shows the picture of an HDMI input behind everything else. */
 export class Picture {
@@ -35,10 +35,11 @@ interface InputStatus {
 }
 
 /** Calls `onChange` with whether there is a signal, at the start and whenever something changes. */
-export function watchSignal(input: number, onChange: (signal: boolean) => void): void {
-  subscribe("luna://com.webos.service.eim/getAllInputStatus", { subscribe: true }, (reply) => {
-    const devices = (reply["devices"] ?? []) as InputStatus[];
-    const device = devices.find(({ id }) => id === `HDMI_${input}`);
+export function watchSignal(input: number, onChange: (signal: boolean) => void): LastingSubscription {
+  return new LastingSubscription("luna://com.webos.service.eim/getAllInputStatus", { subscribe: true }, (reply) => {
+    const devices: unknown = reply["devices"];
+    if (!Array.isArray(devices)) return;
+    const device = (devices as (InputStatus | null)[]).find((d) => d?.id === `HDMI_${input}`);
     if (typeof device?.activate === "boolean") onChange(device.activate);
   });
 }

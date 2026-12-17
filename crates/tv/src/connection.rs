@@ -322,10 +322,11 @@ async fn upload(
     path: &str,
     sent: &(dyn Fn(usize) + Sync),
 ) -> Result<(), TvError> {
+    // The package contains the pairing key: nobody else on the TV may read it, also not a file that a failed attempt left behind.
     let command = format!(
-        "/bin/mkdir -p {} && /bin/cat > {}",
-        quote(UPLOAD_FOLDER),
-        quote(path)
+        "umask 077 && /bin/mkdir -p {folder} && /bin/rm -f {path} && /bin/cat > {path}",
+        folder = quote(UPLOAD_FOLDER),
+        path = quote(path)
     );
     let output = session.run(&command, content, sent).await?;
     if output.status != Some(0) {

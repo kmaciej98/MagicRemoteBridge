@@ -548,6 +548,12 @@ fn a_package_is_uploaded_installed_and_deleted() {
 
     assert!(tv.state.lock().unwrap().installed == package);
     assert!(tv.state.lock().unwrap().files.is_empty());
+    let commands = tv.state.lock().unwrap().commands.clone();
+    let upload = commands.iter().find(|c| c.contains("/bin/cat > ")).unwrap();
+    assert!(
+        upload.starts_with("umask 077 && ") && upload.contains("/bin/rm -f "),
+        "{upload}"
+    );
     assert_eq!(steps.pop(), Some(InstallStep::Installing));
     assert_eq!(
         steps.last(),

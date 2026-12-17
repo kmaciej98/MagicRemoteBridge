@@ -14,7 +14,7 @@ import { type Dialog, element, Screen } from "./screen.ts";
 import { Sensors } from "./sensors.ts";
 import { hexToBytes, type Settings } from "./settings.ts";
 import { textsFor } from "./texts.ts";
-import { call, system } from "./webos.ts";
+import { call, type LastingSubscription, system } from "./webos.ts";
 
 const APP_ID = "io.github.kmaciej98.magicremotebridge";
 const SERVICE = `luna://${APP_ID}.service/`;
@@ -47,6 +47,10 @@ export class App {
   private steering = false;
   private waitingMove = { dx: 0, dy: 0 };
   private shutDownDialog: Dialog | undefined;
+  /** Keys that went down while a dialog was open. Their release belongs to the dialog. */
+  private readonly dialogKeys = new Set<number>();
+  private screensaver: LastingSubscription | undefined;
+  private signalWatch: LastingSubscription | undefined;
 
   constructor(settings: Settings) {
     this.settings = settings;
@@ -84,8 +88,9 @@ export class App {
 
   start(): void {
     this.listen();
-    controlScreensaver(APP_ID, () => !this.link);
-    watchSignal(this.settings.hdmiInput, (signal) => {
+    // Allowed without a picture from the PC as well: the TV would show the same message for hours.
+    this.screensaver = controlScreensaver(APP_ID, () => !this.link || this.signal === false);
+    this.signalWatch = watchSignal(this.settings.hdmiInput, (signal) => {
       this.signal = signal;
       this.refresh();
     });
@@ -110,6 +115,7 @@ export class App {
     document.addEventListener("keyup", (event) => {
       this.motion.shake(performance.now());
       this.buttons.up(event.keyCode);
+      if (!this.dialogKeys.delete(event.keyCode)) this.notices.attention();
     });
     document.addEventListener("mousedown", (event) => {
       if (event.button !== 0 || !this.remoteIsForPc) return;
@@ -122,6 +128,7 @@ export class App {
       if (event.button !== 0) return;
       this.motion.shake(performance.now());
       this.press.up();
+      this.notices.attention();
     });
     document.addEventListener("wheel", (event) => {
       this.motion.shake(performance.now());
@@ -141,6 +148,9 @@ export class App {
       this.picture.hide();
     } else {
       this.focused = true;
+      // The services may have been restarted while the app was in the background.
+      this.screensaver?.renew();
+      this.signalWatch?.renew();
       this.picture.show();
       this.connector.start();
     }
@@ -193,19 +203,21 @@ export class App {
 
   private keyDown(event: KeyboardEvent): void {
     const code = event.keyCode;
-    this.motion.shake(performance.now());
+    // A held key repeats, and the hand that holds it does not shake any more.
+    if (!event.repeat) this.motion.shake(performance.now());
     if (this.screen.hasDialog) {
+      this.dialogKeys.add(code);
       this.screen.keyDown(event);
     } else if (!this.link) {
       if (code === Key.Back) system.platformBack?.();
     } else if (!this.keyboard.visible) {
       event.preventDefault();
-      this.buttons.down(code);
+      this.buttons.down(code, event.repeat);
     } else if (code === Key.Back) {
       event.preventDefault();
       this.keyboard.hide();
     } else if (!this.keyboard.handles(code)) {
-      this.buttons.down(code);
+      this.buttons.down(code, event.repeat);
       if (code === Key.Ok) this.keyboard.clear();
     }
   }

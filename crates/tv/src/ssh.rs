@@ -162,6 +162,12 @@ fn decode_key(pem: &str, passphrase: &str) -> Result<PrivateKey, TvError> {
     if !pem.contains(" PRIVATE KEY-----") {
         return Err(TvError::Connection("this is not a private key".into()));
     }
+    // The library ignores the passphrase of a key that has none. The TV always encrypts its key, so this is not one of its keys.
+    if decode_secret_key(pem, None).is_ok() {
+        return Err(TvError::Connection(
+            "the private key is not protected by a passphrase".into(),
+        ));
+    }
     // A wrong passphrase gives random bytes, so it can show up as any error of the decoder.
     decode_secret_key(pem, Some(passphrase)).map_err(|_| TvError::WrongPassphrase)
 }
@@ -233,6 +239,23 @@ impl client::Handler for HostKeyCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_key_with_a_passphrase_is_taken() {
+        let encrypted = include_str!("../tests/client_key.pem");
+        assert!(decode_key(encrypted, "AbC123").is_ok());
+        assert!(matches!(
+            decode_key(encrypted, "abc123"),
+            Err(TvError::WrongPassphrase)
+        ));
+        let plain = include_str!("../tests/host_key.pem");
+        // The library would take it, passphrase or not.
+        assert!(decode_secret_key(plain, Some("AbC123")).is_ok());
+        assert!(matches!(
+            decode_key(plain, "AbC123"),
+            Err(TvError::Connection(_))
+        ));
+    }
 
     #[test]
     fn the_order_loses_nothing() {

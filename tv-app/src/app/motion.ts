@@ -87,8 +87,9 @@ export class Motion {
 
   /** A button was pressed or released, or the wheel was turned. */
   shake(time: number): void {
+    // A shake that follows another one adds to it. Otherwise every press would allow another bit of movement to be held back.
+    if (time >= this.shakeUntil) this.held = { right: 0, up: 0 };
     this.shakeUntil = time + this.tuning.shakeTime;
-    this.held = { right: 0, up: 0 };
   }
 
   update(sample: Sample): Movement {

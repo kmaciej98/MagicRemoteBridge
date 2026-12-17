@@ -10,7 +10,10 @@ export interface Settings {
   hdmiInput: number;
   wake: WakeTarget[];
   longPressMs: number;
-  /** The PC is connected to the TV without a receiver in between, so no signal means that the PC is off or asleep. */
+  /**
+   * The PC is connected directly to the TV, with no receiver or soundbar in between. Then no signal means that the PC is off or
+   * asleep. Otherwise the signal says nothing about the PC. The picture is the same either way.
+   */
   directHdmi: boolean;
   extendDeveloperMode: boolean;
 }

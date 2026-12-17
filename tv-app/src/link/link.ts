@@ -73,6 +73,7 @@ class Session implements Link {
   private cipher: Cipher | undefined;
   private sending: Promise<void> = Promise.resolve();
   private lastHeard = 0;
+  /** Measured with `performance.now()`, which does not jump when the clock of the TV is set. */
   private lastPing = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -107,7 +108,7 @@ class Session implements Link {
       this.end("notTrusted");
       throw error;
     }
-    this.lastHeard = Date.now();
+    this.lastHeard = performance.now();
     this.timer = setInterval(() => this.checkLife(), CHECK_INTERVAL_MS);
   }
 
@@ -137,8 +138,9 @@ class Session implements Link {
   }
 
   private sendFrame(frame: Frame<TvMessage>): void {
-    if (this.ended || !this.cipher) return;
-    const sealed = this.cipher.seal(encode(frame));
+    const block = encode(frame);
+    if (this.ended || !this.cipher || !block) return;
+    const sealed = this.cipher.seal(block);
     // Encryption runs in the background and could finish in another order.
     this.sending = this.sending
       .then(() => sealed)
@@ -159,7 +161,7 @@ class Session implements Link {
         return;
       }
       if (this.ended) return;
-      this.lastHeard = Date.now();
+      this.lastHeard = performance.now();
       if (frame === "ping") this.sendFrame("pong");
       else if (frame !== "pong") this.events.message(frame.message);
     }
@@ -194,7 +196,7 @@ class Session implements Link {
   }
 
   private checkLife(): void {
-    const now = Date.now();
+    const now = performance.now();
     const silence = now - this.lastHeard;
     if (silence >= DEAD_AFTER_MS) this.end("lost");
     else if (silence >= PING_AFTER_MS && now - this.lastPing >= PING_AFTER_MS) {

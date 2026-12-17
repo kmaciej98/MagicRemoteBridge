@@ -13,6 +13,7 @@ mod crypto;
 mod error;
 mod key;
 mod message;
+mod ports;
 mod wire;
 
 #[cfg(any(test, feature = "client"))]
@@ -26,3 +27,4 @@ pub use connection::{accept, LinkReceiver, LinkSender};
 pub use error::LinkError;
 pub use key::{InvalidKey, KeyId, PairingKey};
 pub use message::{PcMessage, TvMessage};
+pub use ports::{tv_can_use_port, BROWSER_BLOCKED_PORTS};

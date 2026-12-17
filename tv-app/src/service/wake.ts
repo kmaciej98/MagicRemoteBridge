@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { createSocket } from "node:dgram";
+import { createSocket } from "dgram";
 
 /** The usual port for Wake-on-LAN. Network adapters do not look at it. */
 const PORT = 9;
