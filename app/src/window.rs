@@ -2,7 +2,13 @@
 
 //! The window with the web page, for the settings and for setup.
 
-use std::{fs, path::PathBuf, thread, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    thread,
+    time::Duration,
+};
 
 use mrb_host::{log, quit, setup, NAME};
 use tauri::{
@@ -47,38 +53,59 @@ pub const SETUP: Window = Window {
     show_request: None,
 };
 
-/// Shows the window until it is closed.
-pub fn run(window: &'static Window, start: Start) -> i32 {
-    if tauri::webview_version().is_err() {
+/// Why the window could not be shown. Nothing was done in it.
+pub enum Unavailable {
+    /// WebView2 is not installed.
+    NoWebView,
+    Failed(String),
+}
+
+impl Unavailable {
+    /// Says so in a message box.
+    pub fn tell(&self) {
         let t = texts();
-        if dialogs::ask(t.webview_title, t.webview_text, t.webview_download, None).is_some() {
-            // The user sees whether the browser opens.
-            let _ = shell::open(WEBVIEW2_DOWNLOAD);
+        match self {
+            Self::NoWebView => {
+                if dialogs::ask(t.webview_title, t.webview_text, t.webview_download, None).is_some()
+                {
+                    // The user sees whether the browser opens.
+                    let _ = shell::open(WEBVIEW2_DOWNLOAD);
+                }
+            }
+            Self::Failed(reason) => dialogs::fail(t.error_title, reason),
         }
-        return 1;
     }
-    let profile = match Profile::create() {
-        Ok(profile) => profile,
-        Err(error) => {
-            dialogs::fail(texts().error_title, &error.to_string());
-            return 1;
-        }
-    };
-    let folder = profile.0.clone();
+}
+
+/// Shows the window until it is closed, and returns the exit code.
+pub fn run(window: &'static Window, start: Start) -> Result<i32, Unavailable> {
+    if tauri::webview_version().is_err() {
+        return Err(Unavailable::NoWebView);
+    }
+    let folder = profile().map_err(|e| Unavailable::Failed(e.to_string()))?;
+    // A failure while the window is made would otherwise end the whole process.
+    let failure = Arc::new(Mutex::new(None));
+    let noted = failure.clone();
     let app = commands::register(tauri::Builder::default())
         .manage(commands::Context::new(start))
-        .setup(move |app| Ok(build(app, window, folder)?))
-        .build(tauri::generate_context!());
-    match app {
-        Ok(app) => {
-            let code = app.run_return(|_, _| {});
-            commands::remove_copies();
-            code
-        }
-        Err(error) => {
-            dialogs::fail(texts().error_title, &error.to_string());
-            1
-        }
+        .setup(move |app| {
+            if let Err(error) = build(app, window, folder) {
+                *noted.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+                app.handle().exit(1);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .map_err(|e| Unavailable::Failed(e.to_string()))?;
+    let code = app.run_return(|_, _| {});
+    commands::remove_copies();
+    let failed = failure
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    match failed {
+        Some(reason) => Err(Unavailable::Failed(reason)),
+        None => Ok(code),
     }
 }
 
@@ -144,34 +171,16 @@ pub fn show(window: &WebviewWindow) {
     }
 }
 
-/// The folder in which WebView2 keeps its files, new for every window and deleted afterwards: the page has nothing to
-/// remember, and nothing stays in the user's profile.
-///
-/// With administrator rights it is in the Windows folder, where other programs of the user cannot change it.
-struct Profile(PathBuf);
-
-impl Profile {
-    fn create() -> std::io::Result<Self> {
-        let base = if setup::is_elevated() {
-            shell::windows_folder().join("Temp")
-        } else {
-            std::env::temp_dir()
-        };
-        // Creating fails if the folder exists, so it is certain to be ours.
-        let folder = base.join(format!("{NAME}-{:016x}", shell::random()));
-        fs::create_dir(&folder)?;
-        Ok(Self(folder))
-    }
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        // The processes of WebView2 end a moment after the window.
-        for _ in 0..30 {
-            if fs::remove_dir_all(&self.0).is_ok() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-    }
+/// The folder in which WebView2 keeps its files: one for windows with administrator rights and one for those without,
+/// as Microsoft recommends, in the local application data of the account. It stays, so that no window ever finds it half
+/// deleted, and the uninstallation removes it.
+fn profile() -> std::io::Result<PathBuf> {
+    let kind = if setup::is_elevated() {
+        "elevated"
+    } else {
+        "user"
+    };
+    let folder = shell::data_folder()?.join("WebView2").join(kind);
+    fs::create_dir_all(&folder)?;
+    Ok(folder)
 }

@@ -177,8 +177,17 @@ fn setup_window(install_now: bool) -> i32 {
 }
 
 fn single_window(name: &str, window: &'static window::Window, start: Start) -> i32 {
+    let install_now = start.install_now;
     match Instance::claim(name) {
-        Some(_instance) => window::run(window, start),
+        Some(_instance) => match window::run(window, start) {
+            Ok(code) => code,
+            // The user has agreed to install already, and that must not depend on WebView2.
+            Err(_) if install_now => uninstall::install_without_window(),
+            Err(unavailable) => {
+                unavailable.tell();
+                1
+            }
+        },
         None => {
             // If it cannot come to the front, its button in the taskbar flashes.
             shell::show_window(window.class);

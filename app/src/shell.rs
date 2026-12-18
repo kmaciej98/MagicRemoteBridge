@@ -25,12 +25,14 @@ use windows::{
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
         System::{
+            Com::CoTaskMemFree,
             SystemInformation::GetWindowsDirectoryW,
             Threading::{
                 CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject,
                 EVENT_MODIFY_STATE, INFINITE,
             },
         },
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
         UI::WindowsAndMessaging::{
             AllowSetForegroundWindow, FindWindowW, IsIconic, SetForegroundWindow, ShowWindow,
             ASFW_ANY, SW_RESTORE,
@@ -46,6 +48,19 @@ pub fn relaunch_elevated(arguments: &[&str]) -> mrb_host::Result<bool> {
     let mut arguments = arguments.to_vec();
     arguments.push(ELEVATED);
     setup::relaunch_elevated(&arguments)
+}
+
+/// The folder of this program in the local application data of the account this process runs as.
+pub fn data_folder() -> io::Result<PathBuf> {
+    // SAFETY: The id is a constant of Windows.
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }?;
+    // SAFETY: On success the result is a null-terminated string that the caller frees.
+    let folder = unsafe {
+        let folder = PathBuf::from(String::from_utf16_lossy(path.as_wide()));
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        folder
+    };
+    Ok(folder.join("MagicRemoteBridge"))
 }
 
 pub fn leave_start_folder() {

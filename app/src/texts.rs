@@ -23,6 +23,9 @@ pub struct Texts {
     pub webview_text: &'static str,
     pub webview_download: &'static str,
 
+    pub install_running: &'static str,
+    pub install_failed: &'static str,
+
     pub uninstall_title: &'static str,
     pub uninstall_text: &'static str,
     pub uninstall_remove_settings: &'static str,
@@ -51,6 +54,9 @@ const ENGLISH: Texts = Texts {
     webview_text: "MagicRemoteBridge needs this free part of Windows to show its window. Install it and start \
                    MagicRemoteBridge again.",
     webview_download: "Open the download page",
+
+    install_running: "Installing MagicRemoteBridge",
+    install_failed: "MagicRemoteBridge could not be installed",
 
     uninstall_title: "Uninstall MagicRemoteBridge?",
     uninstall_text: "The app on the TV stays. You can remove it on the TV like any other app.",
@@ -81,6 +87,9 @@ const POLISH: Texts = Texts {
     webview_text: "MagicRemoteBridge potrzebuje tego bezpłatnego składnika Windows, żeby pokazać okno. Zainstaluj go \
                    i uruchom MagicRemoteBridge ponownie.",
     webview_download: "Otwórz stronę pobierania",
+
+    install_running: "Instalowanie MagicRemoteBridge",
+    install_failed: "Nie udało się zainstalować MagicRemoteBridge",
 
     uninstall_title: "Odinstalować MagicRemoteBridge?",
     uninstall_text: "Aplikacja na telewizorze zostanie. Możesz ją usunąć na telewizorze jak każdą inną.",

@@ -76,8 +76,10 @@ except for the passphrase that the user types into it.
 - All texts are in `texts.ts`, English and Polish with the same type: a missing translation does not compile. The few that
   appear without the page, in the tray and in message boxes, are in `app/src/texts.rs`.
 - Changes are saved at once. `saving.ts` sends them one after another and leaves out what is already outdated.
-- WebView2 keeps its files in a new folder for every window, which is deleted afterwards. With administrator rights this
-  folder is under the Windows folder, where other programs of the user cannot tamper with it.
+- WebView2 keeps its files in `%LOCALAPPDATA%\MagicRemoteBridge\WebView2`, in `elevated` for windows with administrator
+  rights and in `user` for the others, as Microsoft recommends. Uninstalling removes the folder of the account it runs as.
+- If the setup window cannot be shown after the user has agreed to install, the installation runs anyway, with a progress
+  window of Windows.
 
 - While the user chooses keys for a remote button, a low-level keyboard hook (`app/src/keyboard.rs`) passes every key to
   the page instead of Windows, so that the Windows key and Print Screen can be chosen too. It lets go when the page says so,
