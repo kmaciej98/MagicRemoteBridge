@@ -182,8 +182,9 @@ mod tests {
         );
         assert_eq!(map(key(461, true)), [keys(&[0x1B], true)]);
         assert_eq!(map(key(461, false)), [keys(&[0x1B], false)]);
-        assert_eq!(map(key(403, true)), [Effect::AskToShutDown]);
-        assert_eq!(map(key(403, false)), []);
+        assert_eq!(map(key(403, true)), [mouse(MouseButton::Left, true)]);
+        assert_eq!(map(key(403, false)), [mouse(MouseButton::Left, false)]);
+        assert_eq!(map(key(405, true)), [keys(&[0x5B], true)]);
         assert_eq!(map(key(406, true)), [Effect::ToggleKeyboard]);
         assert_eq!(map(key(9999, true)), []);
     }
@@ -205,7 +206,7 @@ mod tests {
             mapper.map(1, key(37, true), &bindings),
             [Effect::Input(Command::RepeatKey { key: 0x25 })]
         );
-        for code in [403, 404, 405] {
+        for code in [403, 404, 406] {
             assert_eq!(mapper.map(1, key(code, true), &bindings).len(), 1);
             assert_eq!(mapper.map(1, key(code, true), &bindings), []);
         }
@@ -214,6 +215,7 @@ mod tests {
     #[test]
     fn released_as_it_was_pressed() {
         let (mut mapper, mut bindings) = (Mapper::default(), Bindings::default());
+        bindings.set(RemoteButton::Key(406), Action::ShutDown);
         bindings.set(
             RemoteButton::Key(404),
             Action::Keys {

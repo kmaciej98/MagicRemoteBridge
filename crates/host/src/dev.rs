@@ -276,8 +276,8 @@ impl InputSink for Shared {
 }
 
 impl PointerControl for Shared {
-    fn show_app_cursor(&mut self) -> Result<()> {
-        lock(&self.0).pointer.show_app_cursor()
+    fn show_app_cursor(&mut self, size: u8) -> Result<()> {
+        lock(&self.0).pointer.show_app_cursor(size)
     }
 
     fn set_neutral_speed(&mut self) -> Result<()> {
@@ -292,8 +292,8 @@ impl PointerControl for Shared {
         lock(&self.0).pointer.restore_speed()
     }
 
-    fn cursor_size(&mut self) -> u32 {
-        lock(&self.0).pointer.cursor_size()
+    fn cursor_size(&mut self, size: u8) -> u32 {
+        lock(&self.0).pointer.cursor_size(size)
     }
 }
 
@@ -301,8 +301,8 @@ impl PointerControl for Shared {
 struct OwnPointer;
 
 impl PointerControl for OwnPointer {
-    fn show_app_cursor(&mut self) -> Result<()> {
-        cursor::show()
+    fn show_app_cursor(&mut self, size: u8) -> Result<()> {
+        cursor::show(size)
     }
 
     fn set_neutral_speed(&mut self) -> Result<()> {
@@ -317,8 +317,8 @@ impl PointerControl for OwnPointer {
         user_task::run(user_task::RESTORE_SPEED)
     }
 
-    fn cursor_size(&mut self) -> u32 {
-        cursor::wanted_size()
+    fn cursor_size(&mut self, size: u8) -> u32 {
+        cursor::wanted_size(size)
     }
 }
 
@@ -336,8 +336,8 @@ impl InputSink for Console {
 }
 
 impl PointerControl for Console {
-    fn show_app_cursor(&mut self) -> Result<()> {
-        println!("show the cursor of the app");
+    fn show_app_cursor(&mut self, size: u8) -> Result<()> {
+        println!("show the cursor of the app, {size} %");
         Ok(())
     }
 
@@ -356,7 +356,7 @@ impl PointerControl for Console {
         Ok(())
     }
 
-    fn cursor_size(&mut self) -> u32 {
+    fn cursor_size(&mut self, _size: u8) -> u32 {
         CURSOR_SIZE
     }
 }

@@ -190,8 +190,8 @@ struct SessionPointer {
 }
 
 impl PointerControl for SessionPointer {
-    fn show_app_cursor(&mut self) -> Result<()> {
-        cursor::show()
+    fn show_app_cursor(&mut self, size: u8) -> Result<()> {
+        cursor::show(size)
     }
 
     fn set_neutral_speed(&mut self) -> Result<()> {
@@ -206,8 +206,8 @@ impl PointerControl for SessionPointer {
         restore_in_session(self.session, user_task::RESTORE_SPEED)
     }
 
-    fn cursor_size(&mut self) -> u32 {
-        cursor::wanted_size()
+    fn cursor_size(&mut self, size: u8) -> u32 {
+        cursor::wanted_size(size)
     }
 }
 

@@ -56,7 +56,7 @@ impl InputSink for Pc {
 }
 
 impl PointerControl for Pc {
-    fn show_app_cursor(&mut self) -> mrb_host::Result<()> {
+    fn show_app_cursor(&mut self, _size: u8) -> mrb_host::Result<()> {
         self.call("show")
     }
 
@@ -72,7 +72,7 @@ impl PointerControl for Pc {
         self.call("restore speed")
     }
 
-    fn cursor_size(&mut self) -> u32 {
+    fn cursor_size(&mut self, _size: u8) -> u32 {
         64
     }
 }
@@ -149,6 +149,9 @@ fn a_session_with_the_remote() {
             command: "start notepad".into(),
         };
         config.bindings.set(RemoteButton::Key(404), action);
+        config
+            .bindings
+            .set(RemoteButton::Key(403), Action::ShutDown);
     });
     let (mut receiver, tv) = fixture.connect_tv();
     let send = |message| tv.send(message).unwrap();

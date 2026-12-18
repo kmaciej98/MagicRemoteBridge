@@ -51,12 +51,25 @@ pub enum Command {
     Stop,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub smoothing: u8,
     pub keep_cursor: bool,
+    /// [`crate::config::Config::pointer_size`].
+    pub pointer_size: u8,
     /// Whether the service needs [`Report::Idle`].
     pub report_idle: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            smoothing: 0,
+            keep_cursor: false,
+            pointer_size: crate::config::DEFAULT_POINTER_SIZE,
+            report_idle: false,
+        }
+    }
 }
 
 /// From the agent to the service.

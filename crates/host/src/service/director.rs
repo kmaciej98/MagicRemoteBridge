@@ -504,6 +504,7 @@ impl<H: Host> Director<H> {
         Settings {
             smoothing: self.config.smoothing,
             keep_cursor: self.config.keep_cursor,
+            pointer_size: self.config.pointer_size,
             report_idle: self.idle.needs_reports(),
         }
     }
@@ -721,7 +722,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::{MouseButton, TvConfig},
+        config::{Action, MouseButton, RemoteButton, TvConfig},
         Error,
     };
 
@@ -843,6 +844,10 @@ mod tests {
             let keys = tvs.iter().map(|tv| tv.pairing_key.id()).collect();
             let mut config = Config::default();
             config.tvs = tvs.into();
+            // No longer a default, but what the tests about shutting down use.
+            config
+                .bindings
+                .set(RemoteButton::Key(403), Action::ShutDown);
             {
                 let mut state = world.0.lock().unwrap();
                 (state.config, state.session) = (Some(config), Some(1));
@@ -919,6 +924,7 @@ mod tests {
         let settings = Settings {
             smoothing: 6,
             keep_cursor: false,
+            pointer_size: crate::config::DEFAULT_POINTER_SIZE,
             report_idle: false,
         };
         assert_eq!(

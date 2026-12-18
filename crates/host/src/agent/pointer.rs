@@ -27,14 +27,15 @@ const REASSERT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Changes the cursor and the pointer speed of Windows.
 pub trait PointerControl: Send {
-    fn show_app_cursor(&mut self) -> Result<()>;
+    /// `size` is [`crate::config::Config::pointer_size`].
+    fn show_app_cursor(&mut self, size: u8) -> Result<()>;
     /// One pixel for one step, without acceleration.
     fn set_neutral_speed(&mut self) -> Result<()>;
     /// Both cursor and speed as the user has set them.
     fn restore_all(&mut self) -> Result<()>;
     fn restore_speed(&mut self) -> Result<()>;
     /// The size the cursor of this program should have now. It changes with the screen the pointer is on.
-    fn cursor_size(&mut self) -> u32;
+    fn cursor_size(&mut self, size: u8) -> u32;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +49,8 @@ struct Policy {
     connected: bool,
     visible: bool,
     keep_cursor: bool,
+    /// [`crate::config::Config::pointer_size`].
+    size: u8,
     /// No more waiting, because this process is about to end.
     stopping: bool,
     /// Whether the cursor of this program is shown since the TV connected. Only then it can be kept.
@@ -71,6 +74,7 @@ impl Default for Policy {
             connected: false,
             visible: false,
             keep_cursor: false,
+            size: crate::config::DEFAULT_POINTER_SIZE,
             stopping: false,
             was_shown: false,
             applied: Some(Appearance::default()),
@@ -235,6 +239,16 @@ impl Pointer {
         self.update(|policy| policy.keep_cursor = keep);
     }
 
+    /// A cursor that is shown changes its size at once.
+    pub fn set_size(&self, size: u8) {
+        self.update(|policy| {
+            if policy.size != size {
+                policy.size = size;
+                policy.show_again();
+            }
+        });
+    }
+
     pub fn session_changed(&self) {
         let at = self.shared.start.elapsed() + REAPPLY_DELAY;
         self.update(|policy| policy.reapply_at = Some(at));
@@ -275,19 +289,19 @@ fn run(shared: &Shared, mut control: Box<dyn PointerControl>) -> bool {
     let mut shown_size = None;
     loop {
         let now = shared.start.elapsed();
-        if shown_size.is_some_and(|size| size != control.cursor_size()) {
+        if shown_size.is_some_and(|size| size != control.cursor_size(policy.size)) {
             policy.show_again();
         }
         match policy.next(now) {
             Next::Change(to) => {
-                let from = policy.applied;
+                let (from, size) = (policy.applied, policy.size);
                 // What is wanted may change while this runs. It is looked at again afterwards.
                 drop(policy);
-                let result = change(&mut *control, from, to);
+                let result = change(&mut *control, from, to, size);
                 if let Err(e) = &result {
                     log::warning!("Changing the pointer: {e}");
                 }
-                shown_size = (to.app_cursor && result.is_ok()).then(|| control.cursor_size());
+                shown_size = (to.app_cursor && result.is_ok()).then(|| control.cursor_size(size));
                 policy = shared.lock();
                 policy.done(shared.start.elapsed(), to, result.is_ok());
             }
@@ -321,12 +335,13 @@ fn change(
     control: &mut dyn PointerControl,
     from: Option<Appearance>,
     to: Appearance,
+    size: u8,
 ) -> Result<()> {
     if !to.app_cursor {
         return control.restore_all();
     }
     if !from.is_some_and(|f| f.app_cursor) {
-        control.show_app_cursor()?;
+        control.show_app_cursor(size)?;
     }
     if from.is_some_and(|f| f.neutral_speed == to.neutral_speed) {
         return Ok(());
@@ -349,6 +364,7 @@ pub mod testing {
         duration: Duration,
         pub failures: Arc<Mutex<u32>>,
         pub size: Arc<Mutex<u32>>,
+        pub shown_with: Arc<Mutex<u8>>,
     }
 
     impl FakePointer {
@@ -377,7 +393,8 @@ pub mod testing {
     }
 
     impl PointerControl for FakePointer {
-        fn show_app_cursor(&mut self) -> Result<()> {
+        fn show_app_cursor(&mut self, size: u8) -> Result<()> {
+            *self.shown_with.lock().unwrap() = size;
             self.call("show")
         }
 
@@ -393,8 +410,8 @@ pub mod testing {
             self.call("restore speed")
         }
 
-        fn cursor_size(&mut self) -> u32 {
-            *self.size.lock().unwrap()
+        fn cursor_size(&mut self, size: u8) -> u32 {
+            *self.size.lock().unwrap() * u32::from(size)
         }
     }
 }
@@ -574,6 +591,22 @@ mod tests {
         *fake.size.lock().unwrap() = 128;
         thread::sleep(DISPLAY_INTERVAL + MS * 500);
         assert_eq!(fake.calls(), ["show", "neutral", "show", "neutral"]);
+    }
+
+    #[test]
+    fn a_new_size_is_shown_at_once() {
+        let fake = FakePointer::default();
+        let pointer = Pointer::new(Box::new(fake.clone())).unwrap();
+        pointer.set_size(60);
+        pointer.set_connected(true);
+        pointer.set_visible(true);
+        thread::sleep(MS * 100);
+        assert_eq!(*fake.shown_with.lock().unwrap(), 60);
+        pointer.set_size(60);
+        pointer.set_size(120);
+        thread::sleep(MS * 100);
+        assert_eq!(fake.calls(), ["show", "neutral", "show", "neutral"]);
+        assert_eq!(*fake.shown_with.lock().unwrap(), 120);
     }
 
     #[test]

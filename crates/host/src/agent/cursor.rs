@@ -40,9 +40,10 @@ const REPLACED: [SYSTEM_CURSOR_ID; 14] = [
 /// "Change it now, but do not write it into the settings of the user."
 const ONLY_NOW: SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
 
-/// Replaces the cursors of Windows in this session until they are loaded again.
-pub fn show() -> Result<()> {
-    let cursor = Cursor::load(wanted_size())?;
+/// Replaces the cursors of Windows in this session until they are loaded again. `size` is
+/// [`crate::config::Config::pointer_size`].
+pub fn show(size: u8) -> Result<()> {
+    let cursor = Cursor::load(wanted_size(size))?;
     for id in REPLACED {
         // SAFETY: The cursor is valid. SetSystemCursor takes over what it gets, so it gets a copy.
         let copy = unsafe { CopyIcon(cursor.0) }.context("copying the cursor")?;
@@ -124,14 +125,25 @@ fn best_image(file: &[u8], size: u32) -> Option<Vec<u8>> {
     Some([hot_spot, image].concat())
 }
 
-/// For the screen the pointer is on.
-pub fn wanted_size() -> u32 {
-    size_for(screen_height())
+/// For the screen the pointer is on, in pixels. Always the size of one of the images, which is sharper than one that Windows
+/// makes smaller or larger. `size` is [`crate::config::Config::pointer_size`].
+pub fn wanted_size(size: u8) -> u32 {
+    closest_image(POINTER, size_for(screen_height(), size)).unwrap_or(64)
 }
 
-/// 64 pixels on a Full HD screen, 128 on a 4K one, where they have the same size for somebody on the sofa.
-fn size_for(screen_height: u32) -> u32 {
-    (screen_height * 64 / 1080).clamp(32, 256)
+/// At 100 %: 64 pixels on a Full HD screen, 128 on a 4K one, where they look the same for somebody on the sofa.
+fn size_for(screen_height: u32, percent: u8) -> u32 {
+    screen_height * 64 * u32::from(percent) / (1080 * 100)
+}
+
+/// The width of the image that comes closest to `size`, the larger one if two are equally close.
+fn closest_image(file: &[u8], size: u32) -> Option<u32> {
+    let count = usize::from(u16::from_le_bytes(*file.get(4..)?.first_chunk()?));
+    let widths = (0..count).filter_map(|i| {
+        file.get(6 + i * 16)
+            .map(|&w| if w == 0 { 256 } else { u32::from(w) })
+    });
+    widths.min_by_key(|&w| (w.abs_diff(size), std::cmp::Reverse(w)))
 }
 
 /// The height of the screen with the cursor, in real pixels.
@@ -164,10 +176,19 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(
-            [720, 1080, 1440, 2160, 10_000].map(size_for),
-            [42, 64, 85, 128, 256]
+            [720, 1080, 1440, 2160].map(|h| size_for(h, 100)),
+            [42, 64, 85, 128]
         );
-        assert_eq!(size_for(0), 32);
+        assert_eq!(size_for(2160, 75), 96);
+        let closest = |size| closest_image(POINTER, size).unwrap();
+        assert_eq!(
+            [0, 30, 40, 48, 50, 72, 80, 100, 1000].map(closest),
+            [32, 32, 48, 48, 48, 64, 96, 96, 256]
+        );
+        // The new default on the usual screens, and the smallest and largest setting.
+        assert_eq!([1080, 2160].map(|h| closest(size_for(h, 75))), [48, 96]);
+        assert_eq!(closest(size_for(1080, 50)), 32);
+        assert_eq!(closest(size_for(2160, 200)), 256);
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub fn run(queue: &Queue, surroundings: Surroundings) -> Result<()> {
             match command {
                 Command::Settings(settings) => {
                     pointer.set_keep_cursor(settings.keep_cursor);
+                    pointer.set_size(settings.pointer_size);
                     report_idle(settings.report_idle);
                 }
                 Command::Connected(connected) => pointer.set_connected(connected),

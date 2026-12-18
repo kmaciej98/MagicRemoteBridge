@@ -30,7 +30,14 @@ pub fn is_usable_port(port: u16) -> bool {
 }
 
 /// Grows when a change needs more than a default for a new field.
-const FORMAT_VERSION: u32 = 1;
+///
+/// 2: new defaults for the coloured buttons.
+const FORMAT_VERSION: u32 = 2;
+
+/// Size of the cursor of this program in percent. 100 % is 64 pixels on a Full HD screen and 128 on a 4K one.
+pub const MIN_POINTER_SIZE: u8 = 50;
+pub const MAX_POINTER_SIZE: u8 = 200;
+pub const DEFAULT_POINTER_SIZE: u8 = 75;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +50,8 @@ pub struct Config {
     pub smoothing: u8,
     /// Keep the app's cursor until the TV disconnects, also while the ordinary mouse is used.
     pub keep_cursor: bool,
+    /// [`MIN_POINTER_SIZE`] to [`MAX_POINTER_SIZE`] percent.
+    pub pointer_size: u8,
     /// Shut the PC down after this time without any input while a TV is connected.
     pub auto_shutdown_minutes: Option<u32>,
     pub bindings: Bindings,
@@ -57,6 +66,7 @@ impl Default for Config {
             adapter: None,
             smoothing: 6,
             keep_cursor: false,
+            pointer_size: DEFAULT_POINTER_SIZE,
             auto_shutdown_minutes: None,
             bindings: Bindings::default(),
             tvs: Vec::new(),
@@ -390,22 +400,40 @@ pub const KNOWN_BUTTONS: [RemoteButton; 30] = {
     ]
 };
 
+/// The defaults of the coloured buttons before version 2 of the settings.
+fn first_default_action(button: RemoteButton) -> Option<Action> {
+    Some(match button {
+        RemoteButton::Key(403) => Action::ShutDown,
+        RemoteButton::Key(404) => Action::Keys { keys: vec![0x5B] },
+        RemoteButton::Key(405) => Action::Mouse {
+            button: MouseButton::Right,
+        },
+        RemoteButton::Key(406) => Action::ToggleKeyboard,
+        _ => return None,
+    })
+}
+
 pub fn default_action(button: RemoteButton) -> Action {
     let key = |code| Action::Keys { keys: vec![code] };
     match button {
         RemoteButton::Click => Action::Mouse {
             button: MouseButton::Left,
         },
-        RemoteButton::LongPress | RemoteButton::Key(405) => Action::Mouse {
+        // Red
+        RemoteButton::Key(403) => Action::Mouse {
+            button: MouseButton::Left,
+        },
+        // Green
+        RemoteButton::LongPress | RemoteButton::Key(404) => Action::Mouse {
             button: MouseButton::Right,
         },
-        RemoteButton::Key(403) => Action::ShutDown,
+        // Blue
         RemoteButton::Key(406) => Action::ToggleKeyboard,
         RemoteButton::Key(code) => match code {
             // Backspace, Enter, Page Up and Down, arrows, digits: the TV uses the codes of Windows.
             8 | 13 | 33 | 34 | 37..=40 | 48..=57 => key(code),
             461 => key(0x1B),      // Back: Escape
-            404 => key(0x5B),      // green: Windows key
+            405 => key(0x5B),      // yellow: Windows key
             415 | 19 => key(0xB3), // play and pause: Play/Pause
             417 => key(0xB0),      // forward: next track
             412 => key(0xB1),      // rewind: previous track
@@ -471,14 +499,20 @@ impl Config {
         let bad = |e: serde_json::Error| {
             Error::BadConfig(format!("line {}, column {}", e.line(), e.column()))
         };
-        if serde_json::from_slice::<Version>(text)
+        let version = serde_json::from_slice::<Version>(text)
             .map_err(bad)?
-            .version
-            > FORMAT_VERSION
-        {
+            .version;
+        if version > FORMAT_VERSION {
             return Err(Error::NewerConfig);
         }
         let mut config: Self = serde_json::from_slice(text).map_err(bad)?;
+        if version < 2 {
+            // What still is an old default becomes the new one. What the user chose stays.
+            config
+                .bindings
+                .0
+                .retain(|&button, action| first_default_action(button).as_ref() != Some(action));
+        }
         config.repair();
         Ok(config)
     }
@@ -487,6 +521,7 @@ impl Config {
     fn repair(&mut self) {
         self.version = FORMAT_VERSION;
         self.smoothing = self.smoothing.min(MAX_SMOOTHING);
+        self.pointer_size = self.pointer_size.clamp(MIN_POINTER_SIZE, MAX_POINTER_SIZE);
         // Zero minutes would shut the PC down at once.
         self.auto_shutdown_minutes = self.auto_shutdown_minutes.filter(|&m| m > 0);
         for tv in &mut self.tvs {
@@ -617,6 +652,61 @@ mod tests {
             Config::parse(br#"{"tvs":[{"id":"a","address":"1.1.1.1","pairing_key":"topsecret"}]}"#)
                 .unwrap_err();
         assert!(matches!(error, Error::BadConfig(_)) && !error.to_string().contains("topsecret"));
+    }
+
+    #[test]
+    fn old_defaults_become_new_ones() {
+        let text = br#"{"version":1,"bindings":{
+            "key_403":{"type":"shut_down"},
+            "key_404":{"type":"keys","keys":[91]},
+            "key_405":{"type":"command","command":"calc"},
+            "key_406":{"type":"toggle_keyboard"},
+            "key_461":{"type":"shut_down"}}}"#;
+        let config = Config::parse(text).unwrap();
+        let get = |code| config.bindings.get(RemoteButton::Key(code));
+        let mouse = |button| Action::Mouse { button };
+        assert_eq!(get(403), mouse(MouseButton::Left));
+        assert_eq!(get(404), mouse(MouseButton::Right));
+        assert_eq!(
+            get(405),
+            Action::Command {
+                command: "calc".into()
+            },
+            "chosen by the user"
+        );
+        assert_eq!(get(406), Action::ToggleKeyboard);
+        assert_eq!(get(461), Action::ShutDown, "only the coloured buttons");
+        // Version 2 keeps everything, also what looks like an old default.
+        let text = br#"{"version":2,"bindings":{"key_403":{"type":"shut_down"}}}"#;
+        let config = Config::parse(text).unwrap();
+        assert_eq!(
+            config.bindings.get(RemoteButton::Key(403)),
+            Action::ShutDown
+        );
+        assert_eq!(
+            default_action(RemoteButton::Key(405)),
+            Action::Keys { keys: vec![0x5B] }
+        );
+    }
+
+    #[test]
+    fn pointer_size() {
+        assert_eq!(
+            Config::parse(b"{}").unwrap().pointer_size,
+            DEFAULT_POINTER_SIZE
+        );
+        assert_eq!(
+            Config::parse(br#"{"pointer_size":5}"#)
+                .unwrap()
+                .pointer_size,
+            MIN_POINTER_SIZE
+        );
+        assert_eq!(
+            Config::parse(br#"{"pointer_size":250}"#)
+                .unwrap()
+                .pointer_size,
+            MAX_POINTER_SIZE
+        );
     }
 
     #[test]
