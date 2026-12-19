@@ -148,6 +148,7 @@ fn settings_file(settings: &TvAppSettings) -> serde_json::Result<String> {
     ))
 }
 
+/// This program is the packager, so the packager version is its own, which the build sets (Cargo.toml says 0.0.0).
 fn control_file(version: &str, installed_size: u64) -> String {
     format!(
         "Package: {APP_ID}\n\
@@ -159,9 +160,8 @@ fn control_file(version: &str, installed_size: u64) -> String {
          Maintainer: {}\n\
          Description: Controls a PC with the remote of the TV\n\
          webOS-Package-Format-Version: 2\n\
-         webOS-Packager-Version: {}\n",
+         webOS-Packager-Version: {version}\n",
         env!("CARGO_PKG_AUTHORS"),
-        env!("CARGO_PKG_VERSION"),
     )
 }
 

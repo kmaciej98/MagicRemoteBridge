@@ -2,6 +2,7 @@
 
 // Every text of the interface. Polish has the type of the English table, so a missing translation does not compile.
 
+import { isDevelopment } from "./version";
 import type { ActionType, ErrorCode, Language, MouseButton, Outdated, SetupStep, TvStep } from "./backend";
 
 interface Explained {
@@ -226,7 +227,7 @@ const en = {
     extendDevModeHint: "Without this the TV removes the app after some time.",
     logs: "Log",
     open: "Open",
-    about: (version: string) => `Version ${version}`,
+    about: (version: string) => (isDevelopment(version) ? "Development build" : `Version ${version}`),
     aboutHint: "Copyright 2026 kmaciej98. Not affiliated with LG.",
     licences: "Licences",
     uninstall: "Uninstall MagicRemoteBridge",
@@ -334,6 +335,8 @@ const en = {
     failedHint: "Nothing was changed. Restart the PC and try again.",
     failedUpdateHint: "The previous version still works. Restart the PC and try again.",
     version: (version: string) => `Version ${version}`,
+    developmentTitle: "Development build",
+    developmentHint: "It installs over any version, and any version installs over it. Your settings are kept.",
   },
 
   errors,
@@ -494,7 +497,7 @@ const pl: Texts = {
     extendDevModeHint: "Bez tego telewizor po pewnym czasie usunie aplikację.",
     logs: "Dziennik",
     open: "Otwórz",
-    about: (version) => `Wersja ${version}`,
+    about: (version) => (isDevelopment(version) ? "Wersja deweloperska" : `Wersja ${version}`),
     aboutHint: "Copyright 2026 kmaciej98. Program nie jest powiązany z LG.",
     licences: "Licencje",
     uninstall: "Odinstaluj MagicRemoteBridge",
@@ -601,6 +604,8 @@ const pl: Texts = {
     failedHint: "Nic nie zostało zmienione. Uruchom komputer ponownie i powtórz instalację.",
     failedUpdateHint: "Poprzednia wersja nadal działa. Uruchom komputer ponownie i powtórz instalację.",
     version: (version) => `Wersja ${version}`,
+    developmentTitle: "Wersja deweloperska",
+    developmentHint: "Można ją zainstalować na każdej wersji i każdą wersję na niej. Ustawienia zostaną zachowane.",
   },
 
   errors: {

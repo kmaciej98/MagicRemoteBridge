@@ -62,6 +62,8 @@ const tv = (change: Partial<Tv> = {}): Tv => ({
 });
 
 interface Scene {
+  /** Of this program, if not the usual one. */
+  version?: string;
   tvs?: Tv[];
   status?: Partial<Status>;
   adapter?: string;
@@ -114,6 +116,7 @@ const SCENES: Record<string, Scene> = {
   "setup-refused": { setup: { installed: null, refused: true } },
   "setup-update": { setup: { installed: "0.9.4" } },
   "setup-newer": { setup: { installed: "1.2.0" } },
+  "setup-development": { setup: { installed: "1.1.0" }, version: "0.0.0" },
   "setup-running": { setup: { installed: null, installNow: true } },
 };
 
@@ -181,7 +184,7 @@ export function createFake(query: URLSearchParams): Backend {
   const start: Start = {
     mode: scene.setup ? "setup" : "settings",
     language,
-    version: VERSION,
+    version: scene.version ?? VERSION,
     installed: scene.setup ? scene.setup.installed : VERSION,
     installNow: scene.setup?.installNow ?? false,
   };

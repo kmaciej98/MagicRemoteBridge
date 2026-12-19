@@ -31,4 +31,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// The name people see.
 pub const NAME: &str = "MagicRemoteBridge";
 pub const PUBLISHER: &str = "kmaciej98";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Set by the build (`build.ps1 -Version`). The version in Cargo.toml stays 0.0.0, which marks a development build.
+pub const VERSION: &str = match option_env!("MRB_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};

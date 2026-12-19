@@ -4,7 +4,7 @@ import icon from "../../icons/icon.svg";
 import { useEffect, useState } from "preact/hooks";
 import { toFailure, type SetupStep, type Start } from "./backend";
 import { Button, FailureMessage, Icon, ProgressBar, useUi } from "./components";
-import { compareVersions } from "./version";
+import { compareVersions, isDevelopment } from "./version";
 
 /** In this order. The progress bar shows how many are done. */
 const STEPS: SetupStep[] = [
@@ -43,7 +43,8 @@ export function Setup({ start }: { start: Start }) {
   }, []);
 
   const { installed, version } = start;
-  const order = installed === null ? null : compareVersions(installed, version);
+  const development = isDevelopment(version) || (installed !== null && isDevelopment(installed));
+  const order = installed === null || development ? null : compareVersions(installed, version);
   const updating = order !== null && order < 0;
   const older = order !== null && order > 0;
 
@@ -56,8 +57,11 @@ export function Setup({ start }: { start: Start }) {
         <>
           {updating && <p class="label">{t.setup.updateTitle}</p>}
           {older && <p class="label">{t.setup.olderTitle}</p>}
+          {development && <p class="label">{t.setup.developmentTitle}</p>}
           <p>
-            {updating
+            {development
+              ? t.setup.developmentHint
+              : updating
               ? t.setup.updateHint(installed!, version)
               : older
                 ? t.setup.olderHint(installed!, version)
@@ -115,7 +119,7 @@ export function Setup({ start }: { start: Start }) {
         </FailureMessage>
       )}
 
-      <footer>{t.setup.version(version)}</footer>
+      {!isDevelopment(version) && <footer>{t.setup.version(version)}</footer>}
     </main>
   );
 }

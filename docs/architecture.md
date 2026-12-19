@@ -103,6 +103,27 @@ of these needs the app to be installed again. The settings remember what was ins
 | `C:\ProgramData\MagicRemoteBridge\status.json` | What the service is doing, for the tray | everybody |
 | `C:\ProgramData\MagicRemoteBridge\logs` | Logs without keys, commands or typed text | administrators |
 
+## Version
+
+The repository always says 0.0.0: in Cargo.toml, Cargo.lock and the package.json files. `build.ps1 -Version 1.2.3` passes
+the version to the build through two environment variables, so no tracked file changes and nothing has to be put back:
+
+- `MRB_VERSION` is read at compile time by `mrb_host::VERSION` (`option_env!`, falling back to the 0.0.0 of Cargo.toml).
+  Everything takes the version from there: the setup and its entry in *Apps & features*, the about text, the comparison
+  with the app on the TV, and the TV package (appinfo, packageinfo and control), which is built from it when it is
+  installed.
+- `TAURI_CONFIG` (`{"version": "1.2.3"}`) is merged into `app/tauri.conf.json` by tauri-build and becomes the version
+  resource of the exe.
+
+Cargo rebuilds what depends on either when it changes. `build.ps1` accepts only three numbers from 0 to 65535 without
+leading zeros, which suits both the version resource of Windows and webOS, and checks the result's version resource.
+0.0.0 marks a development build: the setup installs it over any version and any version over it, and says so. Numbered
+versions are compared; installing an older one over a newer one asks first.
+
+GitHub Actions: `.github/workflows/ci.yml` checks and builds every change; `.github/workflows/release.yml` runs when a
+release is published, takes the version from its tag (`v1.2.3` or `1.2.3`), builds it from scratch without caches and
+attaches the setup and its checksum to the release. Only that last step may write to the repository.
+
 ## Build
 
 `build.ps1` builds the TV app, the user interface and then the executable, which contains both. The C runtime is linked

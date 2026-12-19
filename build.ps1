@@ -3,15 +3,25 @@
 <#
 .SYNOPSIS
     Builds dist\MagicRemoteBridge-Setup.exe from a clean checkout.
+.PARAMETER Version
+    The version of this build, three numbers such as 1.2.3. Without it the build is 0.0.0, a development build, which
+    installs over any version and any version over it. The files in the repository always say 0.0.0.
 .PARAMETER CopyTo
     Also copies the result to this folder.
 #>
 [CmdletBinding()]
-param([string] $CopyTo)
+param([string] $Version = '0.0.0', [string] $CopyTo)
 
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+
+# Windows keeps each part in 16 bits, the TV wants three plain numbers. Leading zeros would make two spellings of one
+# version.
+if ($Version -notmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+    ($Version.Split('.') | Where-Object { [int] $_ -gt 65535 })) {
+    throw "The version must be three numbers from 0 to 65535 without leading zeros, such as 1.2.3, not '$Version'."
+}
 
 # Stops at the first program that fails. PowerShell alone would go on.
 function Invoke-Tool([string] $Folder, [string] $Program, [string[]] $Arguments) {
@@ -52,12 +62,28 @@ $sysroot = (& (Find-Tool 'rustc.exe' 'Install Rust from https://rustup.rs.') --p
 $remap = @{ $root = 'MagicRemoteBridge'; $cargoHome = 'cargo'; $sysroot = 'rust' }
 # TOML literal strings, so that backslashes need no escaping. Added to the flags of .cargo\config.toml, not instead.
 $flags = ($remap.GetEnumerator() | ForEach-Object { "'--remap-path-prefix=$($_.Key)=$($_.Value)'" }) -join ', '
-Invoke-Tool $root $cargo @(
-    'build', '--release', '--locked', '--package', 'magic-remote-bridge',
-    '--target', 'x86_64-pc-windows-msvc', '--target-dir', (Join-Path $root 'target'),
-    '--config', "target.x86_64-pc-windows-msvc.rustflags=[$flags]")
+# The version reaches the build through the environment, so no file of the repository changes: MRB_VERSION for the program
+# (crates/host/src/lib.rs) and TAURI_CONFIG for the version resource of the exe. Cargo rebuilds what depends on them when
+# they change.
+$saved = @{ MRB_VERSION = $env:MRB_VERSION; TAURI_CONFIG = $env:TAURI_CONFIG }
+try {
+    $env:MRB_VERSION = $Version
+    $env:TAURI_CONFIG = '{"version":"' + $Version + '"}'
+    Invoke-Tool $root $cargo @(
+        'build', '--release', '--locked', '--package', 'magic-remote-bridge',
+        '--target', 'x86_64-pc-windows-msvc', '--target-dir', (Join-Path $root 'target'),
+        '--config', "target.x86_64-pc-windows-msvc.rustflags=[$flags]")
+}
+finally {
+    $env:MRB_VERSION = $saved.MRB_VERSION
+    $env:TAURI_CONFIG = $saved.TAURI_CONFIG
+}
 
 $built = Join-Path $root 'target\x86_64-pc-windows-msvc\release\MagicRemoteBridge.exe'
+$info = (Get-Item $built).VersionInfo
+if ($info.ProductVersion -ne $Version -or $info.FileVersion -ne $Version) {
+    throw "The program says version $($info.ProductVersion) / $($info.FileVersion) instead of $Version."
+}
 $bytes = [IO.File]::ReadAllBytes($built)
 $texts = [Text.Encoding]::GetEncoding(28591).GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes)
 $texts += [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)

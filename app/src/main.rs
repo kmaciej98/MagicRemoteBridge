@@ -138,11 +138,20 @@ fn elevated(arguments: &[&str], action: impl FnOnce() -> i32) -> i32 {
     loudly(shell::relaunch_elevated(arguments).map(drop))
 }
 
+/// What a build without a version calls itself, see `build.ps1`.
+const DEVELOPMENT_VERSION: &str = "0.0.0";
+
+/// Whether the installed program is this one. All development builds have the same version, so a setup file of one
+/// always offers to install itself.
+fn is_current(installed: &setup::Installed) -> bool {
+    installed.version == VERSION && (VERSION != DEVELOPMENT_VERSION || installed.is_this_program())
+}
+
 fn open() -> i32 {
     // Without the service the installation is broken, and the setup window repairs it.
     let service = status::read().service != ServiceState::NotInstalled;
     match setup::installed() {
-        Some(installed) if installed.version == VERSION && service => {
+        Some(installed) if is_current(&installed) && service => {
             // It does nothing if it already runs.
             let tray = shell::start(&installed.path, &["--tray"]);
             let settings = if installed.is_this_program() {

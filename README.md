@@ -42,8 +42,10 @@ screen and the Windows cursor follows. Click, scroll, type with the TV keyboard,
 
 ## Install
 
-1. Download `MagicRemoteBridge-Setup.exe` from the [releases](https://github.com/kmaciej98/MagicRemoteBridge/releases),
-   open it and choose **Install**. The program is not signed, so Windows SmartScreen may warn you: choose **More info**,
+1. Download
+   [MagicRemoteBridge-Setup.exe](https://github.com/kmaciej98/MagicRemoteBridge/releases/latest/download/MagicRemoteBridge-Setup.exe)
+   (all versions are on the [releases](https://github.com/kmaciej98/MagicRemoteBridge/releases) page), open it and
+   choose **Install**. The program is not signed, so Windows SmartScreen may warn you: choose **More info**,
    then **Run anyway**.
 2. The settings open and ask for your TV.
 
@@ -113,7 +115,9 @@ You need [Rust](https://rustup.rs) with the MSVC tools, and [Node.js](https://no
 .\build.ps1
 ```
 
-The result is `dist\MagicRemoteBridge-Setup.exe`. How it all works is in [docs/architecture.md](docs/architecture.md).
+The result is `dist\MagicRemoteBridge-Setup.exe`, a development build with the version 0.0.0: it installs over any
+version, and any version installs over it. `.\build.ps1 -Version 1.2.3` builds a numbered version. How it all works is
+in [docs/architecture.md](docs/architecture.md).
 
 To look at the user interface in a browser, without the program:
 
@@ -124,6 +128,17 @@ npm run dev
 ```
 
 Then open <http://localhost:5173/?scene=connected>. The other scenes are listed in `app/ui/src/fake.ts`.
+
+### Releases and versions
+
+The version is never written into the code: the files in the repository say 0.0.0, and the build sets the real one.
+
+1. On GitHub, create a release with a new tag `vX.Y.Z` (for example `v1.0.0`) and publish it.
+2. The *Release* workflow checks and builds that version and attaches `MagicRemoteBridge-Setup.exe` and its SHA-256
+   checksum to the release. The download link above always points at the newest release.
+
+Every push to `main` and every pull request runs the *CI* workflow, whose development build can be downloaded from the
+run.
 
 ## Licence
 

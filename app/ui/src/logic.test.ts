@@ -6,12 +6,17 @@ import { combinationName, keyCode, ordered } from "./keys";
 import { isIpv4 } from "./pair";
 import { SaveQueue } from "./saving";
 import { texts } from "./texts";
-import { compareVersions } from "./version";
+import { compareVersions, isDevelopment } from "./version";
 
 test("ports that the browser of the TV blocks are refused", () => {
   const blocked = [6000, 6667, 10080];
   for (const port of [41230, 1024, 65535, 8080]) expect(isUsablePort(port, blocked)).toBe(true);
   for (const port of [80, 1023, 6000, 6667, 10080, 65536, 41230.5]) expect(isUsablePort(port, blocked)).toBe(false);
+});
+
+test("a development build is no version to compare", () => {
+  expect(isDevelopment("0.0.0")).toBe(true);
+  expect(isDevelopment("1.0.0")).toBe(false);
 });
 
 test("versions are compared as numbers", () => {

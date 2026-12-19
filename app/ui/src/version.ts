@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
+/** What a build without a version calls itself. It can replace any version, and any version can replace it. */
+export const DEVELOPMENT_VERSION = "0.0.0";
+
+export const isDevelopment = (version: string) => version === DEVELOPMENT_VERSION;
+
 /** Negative if `a` is older than `b`, positive if it is newer. Versions are numbers with dots. */
 export function compareVersions(a: string, b: string): number {
   const [left, right] = [a, b].map((version) => version.split(".").map((part) => Number.parseInt(part, 10) || 0));
