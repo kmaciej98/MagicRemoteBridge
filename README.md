@@ -1,4 +1,24 @@
-# MagicRemoteBridge
+<p align="center">
+  <img src="app/icons/icon.svg" width="128" height="128" alt="MagicRemoteBridge icon">
+</p>
+
+<h1 align="center">MagicRemoteBridge</h1>
+
+<p align="center">
+  <b>Your LG TV remote, now a mouse and keyboard for your Windows PC.</b>
+</p>
+
+<p align="center">
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4">
+  <img alt="LG webOS TV 4 and later" src="https://img.shields.io/badge/LG%20webOS%20TV-4%2B-A50034">
+  <img alt="Licence: Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-4c6ef5">
+</p>
+
+<p align="center">
+  Made with 🤖 Claude and ☕ coffee
+</p>
+
+---
 
 Control a Windows PC with the remote of your LG TV. The PC is connected to the TV with HDMI; you point the remote at the
 screen and the Windows cursor follows. Click, scroll, type with the TV keyboard, pause a film, all from the sofa.
