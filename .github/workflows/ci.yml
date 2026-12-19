@@ -45,8 +45,9 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run check
-          npm test
+          # The tests read the built service, so the build comes first.
           npm run build
+          npm test
 
       - name: User interface
         working-directory: app/ui
