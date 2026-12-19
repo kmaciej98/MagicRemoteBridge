@@ -133,7 +133,7 @@ Then open <http://localhost:5173/?scene=connected>. The other scenes are listed 
 
 The version is never written into the code: the files in the repository say 0.0.0, and the build sets the real one.
 
-1. On GitHub, create a release with a new tag `vX.Y.Z` (for example `v1.0.0`) and publish it.
+1. On GitHub, create a release with a new tag `X.Y.Z` (for example `1.0.0`, without a `v`) and publish it.
 2. The *Release* workflow checks and builds that version and attaches `MagicRemoteBridge-Setup.exe` and its SHA-256
    checksum to the release. The download link above always points at the newest release.
 

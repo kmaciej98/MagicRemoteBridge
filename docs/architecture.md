@@ -121,7 +121,7 @@ leading zeros, which suits both the version resource of Windows and webOS, and c
 versions are compared; installing an older one over a newer one asks first.
 
 GitHub Actions: `.github/workflows/ci.yml` checks and builds every change; `.github/workflows/release.yml` runs when a
-release is published, takes the version from its tag (`v1.2.3` or `1.2.3`), builds it from scratch without caches and
+release is published, takes the version from its tag (`1.2.3`, without a `v`), builds it from scratch without caches and
 attaches the setup and its checksum to the release. Only that last step may write to the repository.
 
 ## Build

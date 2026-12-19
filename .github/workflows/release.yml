@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds the setup for a release and attaches it. Publish a release with a tag such as v1.2.3 to start it; the version of
+# Builds the setup for a release and attaches it. Publish a release with a tag such as 1.2.3 to start it; the version of
 # the program is taken from the tag.
 name: Release
 
@@ -27,8 +27,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           # build.ps1 checks the numbers further.
-          if (-not ($env:TAG -match '^v?([0-9]+\.[0-9]+\.[0-9]+)$')) {
-              throw "The tag '$env:TAG' is not a version such as v1.2.3 or 1.2.3."
+          if (-not ($env:TAG -match '^([0-9]+\.[0-9]+\.[0-9]+)$')) {
+              throw "The tag '$env:TAG' is not a version such as 1.2.3 (no v in front)."
           }
           "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
 
