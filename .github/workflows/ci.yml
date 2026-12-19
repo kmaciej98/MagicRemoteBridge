@@ -19,6 +19,10 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 60
+    # bash stops at the first command that fails; in PowerShell a failing npm or cargo in the middle of a step is ignored.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
