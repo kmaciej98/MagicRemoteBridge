@@ -223,8 +223,12 @@ fn serve(shared: &Shared, connection: ConnectionId, stream: TcpStream, peer: IpA
         Err(e) => {
             log_refusal(shared, peer, &e);
             // Other devices are not worth telling the user about. Anybody can make up a key.
-            if matches!(e, LinkError::UnknownKey) && is_known_tv(&config, peer) {
-                shared.send(Event::UnknownTv(peer));
+            if is_known_tv(&config, peer) {
+                match e {
+                    LinkError::UnknownKey => shared.send(Event::UnknownTv(peer)),
+                    LinkError::Version(_) => shared.send(Event::TvAppOutdated(peer)),
+                    _ => {}
+                }
             }
             return;
         }

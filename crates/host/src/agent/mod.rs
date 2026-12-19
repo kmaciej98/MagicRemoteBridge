@@ -10,8 +10,8 @@ mod command;
 pub(crate) mod cursor;
 pub(crate) mod injector;
 mod input;
+mod playout;
 pub(crate) mod pointer;
-mod smoothing;
 mod worker;
 
 use std::{
@@ -23,17 +23,24 @@ use std::{
     time::Duration,
 };
 
-use windows::Win32::{
-    System::{
-        SystemInformation::GetTickCount,
-        Threading::{
-            GetCurrentProcess, GetCurrentThread, SetPriorityClass, SetThreadPriority,
-            HIGH_PRIORITY_CLASS, THREAD_PRIORITY_TIME_CRITICAL,
+use windows::{
+    core::BOOL,
+    Win32::{
+        System::{
+            SystemInformation::GetTickCount,
+            Threading::{
+                GetCurrentProcess, GetCurrentThread, SetPriorityClass, SetThreadPriority,
+                HIGH_PRIORITY_CLASS, THREAD_PRIORITY_TIME_CRITICAL,
+            },
         },
-    },
-    UI::{
-        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        UI::{
+            HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            WindowsAndMessaging::{
+                SystemParametersInfoW, SPI_GETSCREENSAVERRUNNING,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            },
+        },
     },
 };
 
@@ -145,17 +152,14 @@ fn read_commands(pipe: &Pipe, end: &Event, queue: &Queue) {
 }
 
 fn start_reports(pipe: Arc<Pipe>, end: Arc<Event>, wanted: Arc<AtomicBool>) -> Result<()> {
-    let work = move || loop {
-        if crate::win::sync::wait_any(&[end.handle()], Some(REPORT_INTERVAL)).is_some() {
-            return;
-        }
-        if wanted.load(Ordering::Relaxed) {
-            let report = serde_json::to_vec(&Report::Idle {
-                seconds: idle_seconds(),
-            })
-            .unwrap_or_default();
-            if pipe.write(&report, end.handle(), WRITE_TIMEOUT).is_err() {
-                return;
+    let work = move || {
+        let mut reports = Reports::default();
+        while crate::win::sync::wait_any(&[end.handle()], Some(REPORT_INTERVAL)).is_none() {
+            for report in reports.due(wanted.load(Ordering::Relaxed)) {
+                let message = serde_json::to_vec(&report).unwrap_or_default();
+                if pipe.write(&message, end.handle(), WRITE_TIMEOUT).is_err() {
+                    return;
+                }
             }
         }
     };
@@ -164,6 +168,44 @@ fn start_reports(pipe: Arc<Pipe>, end: Arc<Event>, wanted: Arc<AtomicBool>) -> R
         .spawn(work)
         .context("starting a thread")?;
     Ok(())
+}
+
+/// What the agent tells the service about the session, every [`REPORT_INTERVAL`].
+#[derive(Default)]
+pub(crate) struct Reports {
+    screen_saver: Option<bool>,
+}
+
+impl Reports {
+    /// `idle` says whether the service wants to know how long nobody used the PC.
+    pub(crate) fn due(&mut self, idle: bool) -> Vec<Report> {
+        let mut reports = Vec::new();
+        let running = screen_saver_runs();
+        if self.screen_saver != Some(running) {
+            self.screen_saver = Some(running);
+            reports.push(Report::ScreenSaver { running });
+        }
+        if idle {
+            reports.push(Report::Idle {
+                seconds: idle_seconds(),
+            });
+        }
+        reports
+    }
+}
+
+fn screen_saver_runs() -> bool {
+    let mut running = BOOL::default();
+    // SAFETY: This action writes a BOOL to the pointer.
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENSAVERRUNNING,
+            0,
+            Some(std::ptr::from_mut(&mut running).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    result.is_ok() && running.as_bool()
 }
 
 /// Time since the last input in this session.

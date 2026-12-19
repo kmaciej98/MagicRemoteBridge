@@ -28,6 +28,14 @@ pub enum Effect {
 #[derive(Default)]
 pub struct Mapper {
     held: BTreeMap<(ConnectionId, RemoteButton), Held>,
+    clocks: BTreeMap<ConnectionId, Clock>,
+}
+
+/// The time of a TV, which comes in milliseconds and starts again at zero every 65.536 s.
+struct Clock {
+    last: u16,
+    /// Milliseconds since the first message, without the jumps back.
+    total: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,7 +55,10 @@ impl Mapper {
         bindings: &Bindings,
     ) -> Vec<Effect> {
         match message {
-            TvMessage::Move { dx, dy } => vec![Effect::Input(Command::Move { dx, dy })],
+            TvMessage::Move { dx, dy, time } => {
+                let measured = Some(self.measured(connection, time));
+                vec![Effect::Input(Command::Move { dx, dy, measured })]
+            }
             TvMessage::Wheel { delta } => vec![Effect::Input(Command::Wheel { delta })],
             TvMessage::Text { ch } => vec![Effect::Input(Command::Text { ch })],
             TvMessage::Button { pressed: true } => {
@@ -122,7 +133,20 @@ impl Mapper {
     }
 
     /// Releases everything a TV holds that is not connected any more.
+    /// The time of the TV in microseconds, on a clock that never goes back. A long pause looks shorter by a multiple of
+    /// 65.536 s, which the playout notices as a pause anyway.
+    fn measured(&mut self, connection: ConnectionId, time: u16) -> i64 {
+        let clock = self.clocks.entry(connection).or_insert(Clock {
+            last: time,
+            total: 0,
+        });
+        clock.total += i64::from(time.wrapping_sub(clock.last));
+        clock.last = time;
+        clock.total * 1000
+    }
+
     pub fn disconnect(&mut self, connection: ConnectionId) -> Vec<Command> {
+        self.clocks.remove(&connection);
         let gone = self.held.extract_if(.., |(c, _), _| *c == connection);
         gone.filter_map(|(_, held)| release_command(held)).collect()
     }
@@ -187,6 +211,26 @@ mod tests {
         assert_eq!(map(key(405, true)), [keys(&[0x5B], true)]);
         assert_eq!(map(key(406, true)), [Effect::ToggleKeyboard]);
         assert_eq!(map(key(9999, true)), []);
+    }
+
+    #[test]
+    fn times_of_each_tv() {
+        let mut mapper = Mapper::default();
+        let bindings = Bindings::default();
+        let mut measured = |connection, time| match &mapper.map(
+            connection,
+            TvMessage::Move { dx: 1, dy: 0, time },
+            &bindings,
+        )[..]
+        {
+            [Effect::Input(Command::Move { measured, .. })] => measured.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(measured(1, 65_530), 0);
+        assert_eq!(measured(1, 65_535), 5_000);
+        assert_eq!(measured(1, 4), 10_000, "after the clock started again");
+        assert_eq!(measured(2, 100), 0, "another TV, another clock");
+        assert_eq!(measured(1, 14), 20_000);
     }
 
     #[test]

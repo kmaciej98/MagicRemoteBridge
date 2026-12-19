@@ -17,9 +17,10 @@ use zeroize::Zeroizing;
 
 use crate::{message::BLOCK, KeyId, LinkError, PairingKey};
 
-const VERSION: u8 = 1;
+/// 2: moves carry the time when they were measured, and the PC reports its display.
+const VERSION: u8 = 2;
 const MAGIC: &[u8; 3] = b"MRB";
-const KEYS_LABEL: &[u8] = b"MagicRemoteBridge v1 keys";
+const KEYS_LABEL: &[u8] = b"MagicRemoteBridge v2 keys";
 /// An uncompressed P-256 point.
 const POINT: usize = 65;
 

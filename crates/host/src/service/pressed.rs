@@ -85,7 +85,11 @@ mod tests {
             button: MouseButton::Left,
             pressed: true,
         });
-        pressed.apply(&Command::Move { dx: 1, dy: 1 });
+        pressed.apply(&Command::Move {
+            dx: 1,
+            dy: 1,
+            measured: None,
+        });
         let release = Command::ReleaseStuck {
             keys: vec![0x42, 0x11],
             buttons: vec![MouseButton::Left],

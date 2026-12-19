@@ -4,8 +4,11 @@
 
 /** What the TV tells the PC. */
 export type TvMessage =
-  /** Relative movement of the pointer in pixels, to the right and down. */
-  | { type: "move"; dx: number; dy: number }
+  /**
+   * Relative movement of the pointer in pixels, to the right and down. `time` is when the sensors measured it, from
+   * `performance.now()`. Only its last 16 bits in ms are sent, so that the PC can play moves back in their rhythm.
+   */
+  | { type: "move"; dx: number; dy: number; time: number }
   /** The wheel button (OK). */
   | { type: "button"; pressed: boolean }
   /** The wheel button was held without moving. There is no "button" for that press. */
@@ -17,8 +20,8 @@ export type TvMessage =
   | { type: "pointerVisible"; visible: boolean }
   | { type: "shutDownConfirmed" };
 
-/** What the PC tells the TV. */
-export type PcMessage = "confirmShutDown" | "toggleKeyboard";
+/** What the PC tells the TV. The display of the PC is off, or its screensaver runs, after "displayOff". */
+export type PcMessage = "confirmShutDown" | "toggleKeyboard" | "displayOn" | "displayOff";
 
 export type Frame<M> = "ready" | "ping" | "pong" | { message: M };
 
@@ -28,6 +31,7 @@ const BLOCK = 8;
 const READY = 0x00;
 const PING = 0x01;
 const PONG = 0x02;
+const DISPLAY = 0x22;
 
 /** Returns `undefined` for a message that cannot be sent: a character that is half of a surrogate pair. */
 export function encode(frame: Frame<TvMessage>): Uint8Array | undefined {
@@ -47,6 +51,7 @@ function encodeMessage(message: TvMessage, view: DataView): void {
       view.setUint8(0, 0x10);
       view.setInt16(1, int16(message.dx));
       view.setInt16(3, int16(message.dy));
+      view.setUint16(5, Math.floor(message.time) & 0xffff);
       break;
     case "button":
       view.setUint8(0, 0x11);
@@ -95,7 +100,9 @@ function clamp(value: number, min: number, max: number): number {
 
 /** Throws if the block is not exactly what the PC may send. */
 export function decode(block: Uint8Array): Frame<PcMessage> {
-  if (block.length !== BLOCK || block.subarray(1).some((byte) => byte !== 0)) {
+  // Only the display message has a field, a truth value.
+  const fields = block[0] === DISPLAY ? 2 : 1;
+  if (block.length !== BLOCK || block.subarray(fields).some((byte) => byte !== 0) || (block[1] ?? 0) > 1) {
     throw new Error("a message has a wrong length");
   }
   switch (block[0]) {
@@ -109,6 +116,8 @@ export function decode(block: Uint8Array): Frame<PcMessage> {
       return { message: "confirmShutDown" };
     case 0x21:
       return { message: "toggleKeyboard" };
+    case DISPLAY:
+      return { message: block[1] === 1 ? "displayOn" : "displayOff" };
     default:
       throw new Error("unknown message type");
   }

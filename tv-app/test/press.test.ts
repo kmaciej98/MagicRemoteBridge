@@ -8,7 +8,8 @@ import { Press } from "../src/app/press.ts";
 const DOWN: TvMessage = { type: "button", pressed: true };
 const UP: TvMessage = { type: "button", pressed: false };
 const LONG: TvMessage = { type: "longPress" };
-const move = (dx: number, dy: number): TvMessage => ({ type: "move", dx, dy });
+const TIME = 1234;
+const move = (dx: number, dy: number): TvMessage => ({ type: "move", dx, dy, time: TIME });
 
 /** Runs the steps and returns what was sent. A number lets time pass. */
 function sent(...steps: (number | ((press: Press) => void))[]): TvMessage[] {
@@ -31,7 +32,7 @@ const up = (p: Press): void => p.up();
 const by =
   (dx: number, dy: number) =>
   (p: Press): void =>
-    p.move(dx, dy);
+    p.move(dx, dy, TIME);
 
 test("a short press clicks where the cursor was", () => {
   assert.deepEqual(sent(by(5, 5), down, 100, by(3, 0), up, 2000, by(1, 1)), [move(5, 5), DOWN, UP, move(1, 1)]);

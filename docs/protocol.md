@@ -53,14 +53,14 @@ TV                                                    PC
 | Client hello | Bytes | |
 |---|---|---|
 | magic | 3 | `MRB` |
-| version | 1 | 1 |
+| version | 1 | 2 |
 | key id | 8 | |
 | public key | 65 | P-256, uncompressed (`04`, x, y), made for this connection |
 
 | Server hello | Bytes | |
 |---|---|---|
 | magic | 3 | `MRB` |
-| version | 1 | 1 |
+| version | 1 | 2 |
 | public key | 65 | as above |
 
 Both lengths are exact. The magic and the version are checked first and stay where they are in every version. A public key that
@@ -73,7 +73,7 @@ shared = x coordinate of the ECDH result, 32 bytes
 keys   = HKDF-SHA256(
              input key = shared,
              salt      = pairing key,
-             info      = "MagicRemoteBridge v1 keys" || client hello || server hello,
+             info      = "MagicRemoteBridge v2 keys" || client hello || server hello,
              length    = 64)
 ```
 
@@ -109,7 +109,7 @@ unknown, a field has a value that is not allowed, or the rest is not zero.
 | `00` | Ready | both | |
 | `01` | Ping | both | |
 | `02` | Pong | both | |
-| `10` | Move | TV | dx `i16`, dy `i16`: relative movement in pixels, to the right and down |
+| `10` | Move | TV | dx `i16`, dy `i16`: relative movement in pixels, to the right and down; time `u16`: see below |
 | `11` | Button | TV | pressed `bool`: the wheel button (OK) |
 | `12` | LongPress | TV | the wheel button was held without moving. No Button for this press |
 | `13` | Wheel | TV | delta `i16`: 120 is one notch, positive is away from the user (scroll up) |
@@ -119,8 +119,16 @@ unknown, a field has a value that is not allowed, or the rest is not zero.
 | `17` | ShutDownConfirmed | TV | the user agreed to ConfirmShutDown |
 | `20` | ConfirmShutDown | PC | ask the user whether the PC should be shut down |
 | `21` | ToggleKeyboard | PC | show or hide the keyboard on the TV |
+| `22` | PcDisplay | PC | active `bool`: 0 while the display of the PC is off or its screensaver runs. Sent after the handshake and whenever it changes. Until then the TV takes 1 |
 
 A `bool` is 0 or 1.
+
+The time of a Move is when the TV measured the movement, in ms, modulo 65536. The TV measures about every 10 ms, but the
+network delivers moves in bunches, so the PC can use the differences between consecutive times (modulo 65536) to play the moves
+back in the rhythm in which they were made. When the network was too slow and moves were added up before sending, the time is
+that of the last measurement in them. The clock has no fixed start and is not related to the clock of the PC.
+
+The TV allows its screensaver while it has no connection, while the HDMI input has no signal, and while the last PcDisplay said 0.
 
 While one of the keys 8, 13, 33, 34 or 37 to 40 is held, the TV may send Key with `pressed` = 1 again and again, like a keyboard
 does. Every other key is sent once when it goes down and once when it comes up. The TV releases everything that is pressed
@@ -159,5 +167,8 @@ What the protocol does not protect against:
 
 ## Changes
 
-A change of anything in this document, except for its wording, needs a new version number in the hello messages and in the two
-labels (`v1`).
+A change of anything in this document, except for its wording, needs a new version number in the hello messages and in the label
+of the keys. The label of the key id stays, so that a TV with an older app is still recognised and told to install it again
+(4002) instead of being unknown (4001).
+
+- Version 2: Move has the time, PcDisplay is new. A TV app of version 1 is refused with 4002.

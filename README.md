@@ -8,7 +8,7 @@ screen and the Windows cursor follows. Click, scroll, type with the TV keyboard,
 - Smooth pointer movement and a large cursor that you can see from the sofa; your own cursor comes back when you use a mouse
 - Works in administrator windows, in permission prompts and on the Windows logon screen
 - Every button can press keys, a mouse button, or run a command
-- Wakes the PC up, and shuts it down after asking (see [Waking the PC](#waking-the-pc))
+- Wakes the PC up, and can shut it down after asking (see [Waking the PC](#waking-the-pc))
 - One setup file. Nothing else to install, no command line
 
 ## Requirements

@@ -38,7 +38,8 @@ export class Press {
     this.reset();
   }
 
-  move(dx: number, dy: number): void {
+  /** `time` is when the movement was measured. */
+  move(dx: number, dy: number, time: number): void {
     if (this.state === "undecided") {
       this.held.dx += dx;
       this.held.dy += dy;
@@ -48,7 +49,7 @@ export class Press {
       this.send({ type: "button", pressed: true });
       ({ dx, dy } = this.held);
     }
-    this.send({ type: "move", dx, dy });
+    this.send({ type: "move", dx, dy, time });
   }
 
   /** The button will not be released any more as far as this app can tell. */

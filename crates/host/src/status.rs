@@ -39,6 +39,8 @@ pub enum Problem {
     NoInput { reason: String },
     /// A TV with a pairing key this PC does not know tried to connect. The app must be installed on it again.
     UnknownTv { address: IpAddr },
+    /// A TV with an app from an older version of this program tried to connect. The app must be installed on it again.
+    TvAppOutdated { address: IpAddr },
     /// The PC should have shut down but stays on, because other users are logged on and could lose their work.
     OtherUsersLoggedOn,
 }

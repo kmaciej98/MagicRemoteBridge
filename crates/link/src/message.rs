@@ -10,8 +10,9 @@ pub const BLOCK: usize = 8;
 /// What the TV tells the PC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TvMessage {
-    /// Relative movement of the pointer in pixels.
-    Move { dx: i16, dy: i16 },
+    /// Relative movement of the pointer in pixels. `time` is when the TV measured it, in ms of a clock that wraps around:
+    /// the network delivers moves in bunches, and the PC can play them back in the rhythm in which they were made.
+    Move { dx: i16, dy: i16, time: u16 },
     /// The wheel button (OK).
     Button { pressed: bool },
     /// The wheel button was held without moving the pointer. No [`TvMessage::Button`] is sent for that press.
@@ -35,6 +36,9 @@ pub enum PcMessage {
     ConfirmShutDown,
     /// Show the keyboard on the TV's screen, or hide it.
     ToggleKeyboard,
+    /// Whether the display of the PC is on. `false` while it is off or the screensaver of the PC runs, so that the TV may start its
+    /// own. Sent after connecting and whenever it changes.
+    PcDisplay { active: bool },
 }
 
 /// Everything that can be inside an encrypted block. `M` is what the sending side has to say.
@@ -88,7 +92,10 @@ impl<M: Wire> Frame<M> {
 impl Wire for TvMessage {
     fn encode(&self) -> (u8, Vec<u8>) {
         match *self {
-            Self::Move { dx, dy } => (0x10, [dx.to_be_bytes(), dy.to_be_bytes()].concat()),
+            Self::Move { dx, dy, time } => (
+                0x10,
+                [dx.to_be_bytes(), dy.to_be_bytes(), time.to_be_bytes()].concat(),
+            ),
             Self::Button { pressed } => (0x11, vec![pressed.into()]),
             Self::LongPress => (0x12, Vec::new()),
             Self::Wheel { delta } => (0x13, delta.to_be_bytes().to_vec()),
@@ -107,6 +114,7 @@ impl Wire for TvMessage {
             0x10 => Self::Move {
                 dx: i16::from_be_bytes(content.take()?),
                 dy: i16::from_be_bytes(content.take()?),
+                time: u16::from_be_bytes(content.take()?),
             },
             0x11 => Self::Button {
                 pressed: content.bool()?,
@@ -132,16 +140,20 @@ impl Wire for TvMessage {
 
 impl Wire for PcMessage {
     fn encode(&self) -> (u8, Vec<u8>) {
-        match self {
+        match *self {
             Self::ConfirmShutDown => (0x20, Vec::new()),
             Self::ToggleKeyboard => (0x21, Vec::new()),
+            Self::PcDisplay { active } => (0x22, vec![active.into()]),
         }
     }
 
-    fn decode(kind: u8, _content: &mut Content) -> Result<Self, LinkError> {
+    fn decode(kind: u8, content: &mut Content) -> Result<Self, LinkError> {
         match kind {
             0x20 => Ok(Self::ConfirmShutDown),
             0x21 => Ok(Self::ToggleKeyboard),
+            0x22 => Ok(Self::PcDisplay {
+                active: content.bool()?,
+            }),
             _ => Err(LinkError::Protocol("unknown message type")),
         }
     }

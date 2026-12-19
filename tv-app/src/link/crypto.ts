@@ -2,10 +2,11 @@
 
 // Key agreement and encryption. See docs/protocol.md, which has to change together with this file.
 
-const VERSION = 1;
+/** 2: moves carry the time when they were measured, and the PC reports its display. */
+const VERSION = 2;
 const MAGIC = [0x4d, 0x52, 0x42]; // "MRB"
 const KEY_ID_LABEL = "MagicRemoteBridge v1 key id";
-const KEYS_LABEL = "MagicRemoteBridge v1 keys";
+const KEYS_LABEL = "MagicRemoteBridge v2 keys";
 /** An uncompressed P-256 point. */
 const POINT = 65;
 /** Far more than a connection ever needs, and far below what AES-GCM allows with one key. */

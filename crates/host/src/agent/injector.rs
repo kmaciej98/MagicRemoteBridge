@@ -4,8 +4,8 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use super::{command::Command, smoothing::Smoother};
-use crate::config::MouseButton;
+use super::{command::Command, playout::Playout};
+use crate::config::{MotionBuffer, MouseButton};
 
 /// One thing a mouse or a keyboard does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub trait InputSink: Send {
 
 pub struct Injector {
     sink: Box<dyn InputSink>,
-    smoother: Smoother,
+    playout: Playout,
     /// How many buttons of the remote hold each key. Two of them can be bound to the same one.
     keys: BTreeMap<u16, u32>,
     buttons: BTreeMap<MouseButton, u32>,
@@ -52,7 +52,7 @@ impl Injector {
     pub fn new(sink: Box<dyn InputSink>) -> Self {
         Self {
             sink,
-            smoother: Smoother::new(0),
+            playout: Playout::new(MotionBuffer::Auto),
             keys: BTreeMap::new(),
             buttons: BTreeMap::new(),
         }
@@ -61,9 +61,10 @@ impl Injector {
     /// Commands that are not about input are ignored.
     pub fn handle(&mut self, command: &Command, now: Duration) {
         match command {
-            Command::Settings(settings) => self.smoother.set_strength(settings.smoothing),
-            Command::Move { dx, dy } => {
-                self.smoother.push(now, (*dx).into(), (*dy).into());
+            Command::Settings(settings) => self.playout.set_mode(settings.motion_buffer),
+            Command::Move { dx, dy, measured } => {
+                self.playout
+                    .push(micros(now), *measured, (*dx).into(), (*dy).into());
                 self.step(now);
             }
             Command::Mouse {
@@ -126,12 +127,12 @@ impl Injector {
 
     /// Moves the cursor on. Call it about every millisecond while [`Self::is_moving`].
     pub fn step(&mut self, now: Duration) {
-        let distance = self.smoother.step(now);
+        let distance = self.playout.step(micros(now));
         self.sink_move(distance);
     }
 
     pub fn is_moving(&self) -> bool {
-        self.smoother.is_moving()
+        self.playout.is_moving()
     }
 
     /// Lets go of everything that is still pressed.
@@ -156,7 +157,7 @@ impl Injector {
 
     /// Does something where the user aims, so the cursor has to be there first.
     fn act(&mut self, add: impl FnOnce(&mut Self, &mut Vec<InputEvent>)) {
-        let distance = self.smoother.flush();
+        let distance = self.playout.flush();
         self.sink_move(distance);
         let mut events = Vec::new();
         add(self, &mut events);
@@ -206,6 +207,10 @@ impl Injector {
             });
         }
     }
+}
+
+fn micros(time: Duration) -> i64 {
+    i64::try_from(time.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// Returns whether it is the first one.
@@ -279,12 +284,12 @@ mod tests {
 
     const NOW: Duration = Duration::from_millis(5);
 
-    fn injector(smoothing: u8) -> (Injector, Recorder) {
+    fn injector(milliseconds: u8) -> (Injector, Recorder) {
         let recorder = Recorder::default();
         let mut injector = Injector::new(Box::new(recorder.clone()));
         injector.handle(
             &Command::Settings(Settings {
-                smoothing,
+                motion_buffer: MotionBuffer::Fixed(milliseconds),
                 ..Settings::default()
             }),
             NOW,
@@ -299,7 +304,15 @@ mod tests {
     #[test]
     fn clicks_land_where_the_user_aims() {
         let (mut injector, recorder) = injector(10);
-        injector.handle(&Command::Move { dx: 50, dy: 9 }, NOW);
+        let measured = Some(5_000);
+        injector.handle(
+            &Command::Move {
+                dx: 50,
+                dy: 9,
+                measured,
+            },
+            NOW,
+        );
         assert!(recorder.take().is_empty() && injector.is_moving());
         injector.handle(
             &Command::Mouse {

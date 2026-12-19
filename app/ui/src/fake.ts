@@ -33,9 +33,9 @@ const defaultBindings: Record<ButtonId, Action> = {
   long_press: { type: "mouse", button: "right" },
   key_13: keys(0x0d),
   key_461: keys(0x1b),
-  key_403: { type: "shut_down" },
-  key_404: keys(0x5b),
-  key_405: { type: "mouse", button: "right" },
+  key_403: { type: "mouse", button: "left" },
+  key_404: { type: "mouse", button: "right" },
+  key_405: keys(0x5b),
   key_406: { type: "toggle_keyboard" },
   key_33: keys(0x21),
   key_34: keys(0x22),
@@ -86,6 +86,7 @@ const SCENES: Record<string, Scene> = {
   "cannot-listen": { status: { problem: { type: "cannot_listen", port: 41230, reason: "access denied (os error 5)" } } },
   "adapter-missing": { status: { problem: { type: "adapter_missing" } }, adapter: "gone" },
   "no-input": { status: { problem: { type: "no_input", reason: "the agent ended with code 1" } } },
+  "tv-app-outdated": { status: { problem: { type: "tv_app_outdated", address: "192.168.1.20" } } },
   "unknown-tv": { status: { problem: { type: "unknown_tv", address: "192.168.1.33" } } },
   "other-users": {
     status: { problem: { type: "other_users_logged_on" }, connected: [{ id: "tv-1", name: "LG OLED55C1" }] },
@@ -131,7 +132,8 @@ export function createFake(query: URLSearchParams): Backend {
     settings: {
       port: 41230,
       adapter: scene.adapter ?? null,
-      smoothing: 6,
+      pointerSize: 75,
+      motionBufferMs: null,
       keepCursor: false,
       autoShutdownMinutes: null,
       bindings: scene.bindings ?? defaultBindings,
@@ -140,6 +142,7 @@ export function createFake(query: URLSearchParams): Backend {
     startWithWindows: true,
     tvs: scene.tvs ?? [tv()],
     // The program sends the list from crates/link/src/ports.rs. These are the ones above 1023.
+    pointerSizes: { min: 50, max: 200, default: 75 },
     blockedPorts: [
       1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
     ],

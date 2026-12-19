@@ -22,6 +22,8 @@ import { type Change, startMiddleman } from "./middleman.ts";
 const ASK_CONFIRM_SHUT_DOWN = 60001;
 const ASK_TOGGLE_KEYBOARD = 60002;
 const ASK_CLOSE = 60003;
+const ASK_DISPLAY_OFF = 60004;
+const ASK_DISPLAY_ON = 60005;
 const TIMEOUT_MS = 5000;
 
 let link: typeof LinkModule;
@@ -129,8 +131,8 @@ const ignore: LinkModule.LinkEvents = { message() {}, closed() {} };
 test("every message arrives as it was sent, in both directions", async () => {
   const connection = await connect();
   const messages: [LinkModule.TvMessage, string][] = [
-    [{ type: "move", dx: -32768, dy: 32767 }, "Move { dx: -32768, dy: 32767 }"],
-    [{ type: "move", dx: 3, dy: -4 }, "Move { dx: 3, dy: -4 }"],
+    [{ type: "move", dx: -32768, dy: 32767, time: 65535 }, "Move { dx: -32768, dy: 32767, time: 65535 }"],
+    [{ type: "move", dx: 3, dy: -4, time: 65536 + 77.5 }, "Move { dx: 3, dy: -4, time: 77 }"],
     [{ type: "button", pressed: true }, "Button { pressed: true }"],
     [{ type: "button", pressed: false }, "Button { pressed: false }"],
     [{ type: "longPress" }, "LongPress"],
@@ -150,15 +152,18 @@ test("every message arrives as it was sent, in both directions", async () => {
   }
   assert.equal(await connection.ask(ASK_CONFIRM_SHUT_DOWN), "confirmShutDown");
   assert.equal(await connection.ask(ASK_TOGGLE_KEYBOARD), "toggleKeyboard");
+  assert.equal(await connection.ask(ASK_DISPLAY_OFF), "displayOff");
+  assert.equal(await connection.ask(ASK_DISPLAY_ON), "displayOn");
   assert.match(await close(connection), /Closed/);
   assert.equal(await connection.closed, "lost");
 });
 
 test("a thousand movements stay in order", async () => {
   const connection = await connect();
-  for (let dx = 0; dx < 1000; dx++) connection.link.send({ type: "move", dx, dy: 0 });
+  for (let dx = 0; dx < 1000; dx++) connection.link.send({ type: "move", dx, dy: 0, time: dx * 10 });
   for (let dx = 0; dx < 1000; dx++) {
-    assert.equal(await line(new RegExp(`^${connection.id} `)), `${connection.id} Move { dx: ${dx}, dy: 0 }`);
+    const expected = `${connection.id} Move { dx: ${dx}, dy: 0, time: ${(dx * 10) % 65536} }`;
+    assert.equal(await line(new RegExp(`^${connection.id} `)), expected);
   }
   await close(connection);
 });

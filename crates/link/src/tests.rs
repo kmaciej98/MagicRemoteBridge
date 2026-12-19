@@ -22,8 +22,13 @@ const TV_MESSAGES: [TvMessage; 15] = [
     TvMessage::Move {
         dx: i16::MIN,
         dy: i16::MAX,
+        time: u16::MAX,
     },
-    TvMessage::Move { dx: -1, dy: 0 },
+    TvMessage::Move {
+        dx: -1,
+        dy: 0,
+        time: 0,
+    },
     TvMessage::Button { pressed: true },
     TvMessage::Button { pressed: false },
     TvMessage::LongPress,
@@ -44,7 +49,12 @@ const TV_MESSAGES: [TvMessage; 15] = [
     TvMessage::PointerVisible(false),
     TvMessage::ShutDownConfirmed,
 ];
-const PC_MESSAGES: [PcMessage; 2] = [PcMessage::ConfirmShutDown, PcMessage::ToggleKeyboard];
+const PC_MESSAGES: [PcMessage; 4] = [
+    PcMessage::ConfirmShutDown,
+    PcMessage::ToggleKeyboard,
+    PcMessage::PcDisplay { active: false },
+    PcMessage::PcDisplay { active: true },
+];
 
 /// Small deterministic random numbers, so that a failure can be repeated.
 struct Random(u64);
@@ -240,11 +250,11 @@ fn another_version_is_refused_with_a_code() {
     let (mut websocket, accepted) = with_server(&key, |socket| {
         let mut websocket = upgraded(socket);
         websocket
-            .send(Message::binary(b"MRB\x02something new".to_vec()))
+            .send(Message::binary(b"MRB\x01as the first TV apps".to_vec()))
             .unwrap();
         websocket
     });
-    assert!(matches!(accepted, Err(LinkError::Version(2))));
+    assert!(matches!(accepted, Err(LinkError::Version(1))));
     let Message::Close(Some(frame)) = websocket.read().unwrap() else {
         panic!("no reason given")
     };
@@ -472,7 +482,7 @@ fn random_bytes_do_no_harm() {
             }
             1 => {
                 let mut websocket = upgraded(socket);
-                let mut hello = b"MRB\x01".to_vec();
+                let mut hello = b"MRB\x02".to_vec();
                 hello.extend(key.id().0);
                 hello.extend(junk);
                 hello.truncate(77);
@@ -519,8 +529,12 @@ fn blocks_match_the_protocol_description() {
         assert_eq!(Frame::decode(&expected).unwrap(), frame);
     }
     check(
-        TvMessage::Move { dx: 1, dy: -2 },
-        [0x10, 0, 1, 0xff, 0xfe, 0, 0, 0],
+        TvMessage::Move {
+            dx: 1,
+            dy: -2,
+            time: 0x1234,
+        },
+        [0x10, 0, 1, 0xff, 0xfe, 0x12, 0x34, 0],
     );
     check(
         TvMessage::Button { pressed: true },
@@ -543,6 +557,14 @@ fn blocks_match_the_protocol_description() {
     check(TvMessage::ShutDownConfirmed, [0x17, 0, 0, 0, 0, 0, 0, 0]);
     check(PcMessage::ConfirmShutDown, [0x20, 0, 0, 0, 0, 0, 0, 0]);
     check(PcMessage::ToggleKeyboard, [0x21, 0, 0, 0, 0, 0, 0, 0]);
+    check(
+        PcMessage::PcDisplay { active: true },
+        [0x22, 1, 0, 0, 0, 0, 0, 0],
+    );
+    check(
+        PcMessage::PcDisplay { active: false },
+        [0x22, 0, 0, 0, 0, 0, 0, 0],
+    );
     for invalid in [
         [0x11, 2, 0, 0, 0, 0, 0, 0],
         [0x15, 0, 0, 0xd8, 0, 0, 0, 0],

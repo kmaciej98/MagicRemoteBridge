@@ -8,7 +8,7 @@ import { Key } from "./keys.ts";
 import { Motion, type Sample } from "./motion.ts";
 import { findProblem, Notices } from "./notices.ts";
 import { Picture, watchSignal } from "./picture.ts";
-import { controlScreensaver } from "./power.ts";
+import { Screensaver } from "./power.ts";
 import { Press } from "./press.ts";
 import { type Dialog, element, Screen } from "./screen.ts";
 import { Sensors } from "./sensors.ts";
@@ -40,6 +40,8 @@ export class App {
   private link: Link | undefined;
   private failure: ConnectionProblem = "unreachable";
   private signal: boolean | undefined;
+  /** What the PC said about its display: off, or its screensaver runs, while this is false. */
+  private pcDisplayActive = true;
   /** Not asked at the start, when the TV may not have given the focus yet. */
   private focused = true;
   private pointerShown = system.cursor?.visibility ?? false;
@@ -49,7 +51,6 @@ export class App {
   private shutDownDialog: Dialog | undefined;
   /** Keys that went down while a dialog was open. Their release belongs to the dialog. */
   private readonly dialogKeys = new Set<number>();
-  private screensaver: LastingSubscription | undefined;
   private signalWatch: LastingSubscription | undefined;
 
   constructor(settings: Settings) {
@@ -67,6 +68,8 @@ export class App {
       {
         connected: (link) => {
           this.link = link;
+          // Until the PC says otherwise.
+          this.pcDisplayActive = true;
           this.failure = "unreachable";
           this.refresh();
         },
@@ -80,7 +83,8 @@ export class App {
         },
         message: (message) => {
           if (message === "confirmShutDown") this.confirmShutDown();
-          else this.keyboard.toggle();
+          else if (message === "toggleKeyboard") this.keyboard.toggle();
+          else this.pcDisplayActive = message === "displayOn";
         },
       },
     );
@@ -88,8 +92,9 @@ export class App {
 
   start(): void {
     this.listen();
-    // Allowed without a picture from the PC as well: the TV would show the same message for hours.
-    this.screensaver = controlScreensaver(APP_ID, () => !this.link || this.signal === false);
+    // While the PC is not steered, or does not show anything, the screen of the TV is better protected. While the app is hidden,
+    // whatever is in front decides.
+    new Screensaver(APP_ID, () => document.hidden || !this.link || this.signal === false || !this.pcDisplayActive).start();
     this.signalWatch = watchSignal(this.settings.hdmiInput, (signal) => {
       this.signal = signal;
       this.refresh();
@@ -148,8 +153,7 @@ export class App {
       this.picture.hide();
     } else {
       this.focused = true;
-      // The services may have been restarted while the app was in the background.
-      this.screensaver?.renew();
+      // The service may have been restarted while the app was in the background.
       this.signalWatch?.renew();
       this.picture.show();
       this.connector.start();
@@ -198,7 +202,8 @@ export class App {
     waiting.dy += dy;
     if ((waiting.dx === 0 && waiting.dy === 0) || this.link?.congested) return;
     this.waitingMove = { dx: 0, dy: 0 };
-    this.press.move(limit(waiting.dx), limit(waiting.dy));
+    // Movement that had to wait is sent with the time of its last part.
+    this.press.move(limit(waiting.dx), limit(waiting.dy), sample.time);
   }
 
   private keyDown(event: KeyboardEvent): void {

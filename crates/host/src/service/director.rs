@@ -70,6 +70,12 @@ pub enum Event {
     },
     /// A TV whose key is not known.
     UnknownTv(IpAddr),
+    /// A TV whose app speaks an older version of the protocol.
+    TvAppOutdated(IpAddr),
+    /// Whether the screens of the PC are on. Dimmed counts as off.
+    ConsoleDisplay {
+        on: bool,
+    },
     /// What is wrong with the network now.
     Network(Option<Problem>),
     AgentReport {
@@ -179,6 +185,7 @@ struct Problems {
     network: Option<Problem>,
     input: Option<Problem>,
     unknown_tv: Option<(IpAddr, Instant)>,
+    tv_app_outdated: Option<(IpAddr, Instant)>,
     shut_down_refused: Option<Instant>,
 }
 
@@ -194,6 +201,10 @@ pub struct Director<H> {
     /// What agents that ended badly may have left pressed, by session. The next agent there lets go of it, and one is
     /// started only for that if no TV is connected.
     stuck: BTreeMap<u32, Pressed>,
+    /// What the TVs know about the screens of the PC, so that they can start their own screen saver when the PC does.
+    display_on: bool,
+    screen_saver: bool,
+    display_active: bool,
     /// Set when the service has to end without being told by Windows.
     ending_service: bool,
     /// The agent stays until then, although no TV is connected.
@@ -216,6 +227,9 @@ impl<H: Host> Director<H> {
             next_agent: 1,
             ending: Vec::new(),
             stuck: BTreeMap::new(),
+            display_on: true,
+            screen_saver: false,
+            display_active: true,
             ending_service: false,
             linger_until: None,
             failures: 0,
@@ -290,10 +304,11 @@ impl<H: Host> Director<H> {
             .as_ref()
             .filter(|_| self.failures > 0)
             .map(|a| a.started + AGENT_STABLE);
-        let unknown_tv = self
-            .problems
-            .unknown_tv
-            .map(|(_, at)| at + UNKNOWN_TV_INTERVAL);
+        let unknown_tv = [self.problems.unknown_tv, self.problems.tv_app_outdated]
+            .into_iter()
+            .flatten()
+            .map(|(_, at)| at + UNKNOWN_TV_INTERVAL)
+            .min();
         let refusal = self
             .problems
             .shut_down_refused
@@ -318,11 +333,26 @@ impl<H: Host> Director<H> {
             } => self.message(connection, message, now),
             Event::TvDisconnected { connection } => self.disconnected(connection, now),
             Event::UnknownTv(address) => self.problems.unknown_tv = Some((address, now)),
+            Event::TvAppOutdated(address) => self.problems.tv_app_outdated = Some((address, now)),
+            Event::ConsoleDisplay { on } => {
+                self.display_on = on;
+                self.tell_display();
+            }
             Event::Network(problem) => self.problems.network = problem,
             Event::AgentReport { agent, report } => {
                 if self.agent.as_ref().is_some_and(|a| a.id == agent) {
-                    let Report::Idle { seconds } = report;
-                    self.decide_about_shut_down(Some(Duration::from_secs(seconds.into())), now);
+                    match report {
+                        Report::Idle { seconds } => {
+                            self.decide_about_shut_down(
+                                Some(Duration::from_secs(seconds.into())),
+                                now,
+                            );
+                        }
+                        Report::ScreenSaver { running } => {
+                            self.screen_saver = running;
+                            self.tell_display();
+                        }
+                    }
                 }
             }
             Event::AgentEnded { agent, result } => self.agent_ended(agent, result, now),
@@ -346,6 +376,14 @@ impl<H: Host> Director<H> {
 
     /// Does what is due by now and tells others what is new.
     fn tick(&mut self, now: Instant) {
+        for problem in [
+            &mut self.problems.unknown_tv,
+            &mut self.problems.tv_app_outdated,
+        ] {
+            if problem.is_some_and(|(_, at)| now >= at + UNKNOWN_TV_INTERVAL) {
+                *problem = None;
+            }
+        }
         if self
             .problems
             .unknown_tv
@@ -383,6 +421,9 @@ impl<H: Host> Director<H> {
             .filter(|tv| tv.key == key)
             .map(|tv| tv.connection)
             .collect();
+        link.send(PcMessage::PcDisplay {
+            active: self.display_active,
+        });
         self.tvs.push(Tv {
             connection,
             id,
@@ -399,6 +440,7 @@ impl<H: Host> Director<H> {
             self.disconnected(connection, now);
         }
         self.problems.unknown_tv = None;
+        self.problems.tv_app_outdated = None;
         self.linger_until = None;
         self.idle.set_connected(now, true);
         self.tell_agent(Command::Connected(true));
@@ -502,7 +544,7 @@ impl<H: Host> Director<H> {
 
     fn settings(&self) -> Settings {
         Settings {
-            smoothing: self.config.smoothing,
+            motion_buffer: self.config.motion_buffer,
             keep_cursor: self.config.keep_cursor,
             pointer_size: self.config.pointer_size,
             report_idle: self.idle.needs_reports(),
@@ -627,6 +669,9 @@ impl<H: Host> Director<H> {
                 Ok(()) => self.retry_at = Some(now + RETRY_DELAYS[0]),
                 Err(e) => self.agent_failed(&e, now),
             }
+            // Not known any more. The next agent says it.
+            self.screen_saver = false;
+            self.tell_display();
         }
     }
 
@@ -664,11 +709,26 @@ impl<H: Host> Director<H> {
         }
     }
 
+    /// Tells the TVs when the screens of the PC go dark or come back: then the TV may start its own screen saver. The lock
+    /// screen counts as active.
+    fn tell_display(&mut self) {
+        let active = self.display_on && !self.screen_saver;
+        if active != self.display_active {
+            self.display_active = active;
+            for tv in &self.tvs {
+                tv.link.send(PcMessage::PcDisplay { active });
+            }
+        }
+    }
+
     fn publish(&mut self) {
         let problems = &self.problems;
         let unknown_tv = problems
             .unknown_tv
             .map(|(address, _)| Problem::UnknownTv { address });
+        let outdated = problems
+            .tv_app_outdated
+            .map(|(address, _)| Problem::TvAppOutdated { address });
         let refusal = problems
             .shut_down_refused
             .map(|_| Problem::OtherUsersLoggedOn);
@@ -680,6 +740,7 @@ impl<H: Host> Director<H> {
                 &problems.config,
                 &problems.network,
                 &problems.input,
+                &outdated,
                 &unknown_tv,
                 &refusal,
             ]
@@ -722,7 +783,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::{Action, MouseButton, RemoteButton, TvConfig},
+        config::{Action, MotionBuffer, MouseButton, RemoteButton, TvConfig},
         Error,
     };
 
@@ -734,6 +795,8 @@ mod tests {
 
     #[derive(Default)]
     struct WorldState {
+        /// What the TVs were told about the screens of the PC.
+        display: Vec<(ConnectionId, bool)>,
         config: Option<Config>,
         session: Option<u32>,
         agents: Vec<(AgentId, u32)>,
@@ -755,6 +818,10 @@ mod tests {
             let name = match message {
                 PcMessage::ConfirmShutDown => "confirm",
                 PcMessage::ToggleKeyboard => "keyboard",
+                PcMessage::PcDisplay { active } => {
+                    self.1 .0.lock().unwrap().display.push((self.0, active));
+                    return;
+                }
             };
             self.1 .0.lock().unwrap().to_tv.push((self.0, name));
         }
@@ -922,7 +989,7 @@ mod tests {
         test.connect(1, 0);
         assert_eq!(test.agents(), [(1, 1)]);
         let settings = Settings {
-            smoothing: 6,
+            motion_buffer: MotionBuffer::Auto,
             keep_cursor: false,
             pointer_size: crate::config::DEFAULT_POINTER_SIZE,
             report_idle: false,
@@ -936,12 +1003,23 @@ mod tests {
             ]
         );
         test.message(1, TvMessage::PointerVisible(true));
-        test.message(1, TvMessage::Move { dx: 1, dy: 2 });
+        test.message(
+            1,
+            TvMessage::Move {
+                dx: 1,
+                dy: 2,
+                time: 7,
+            },
+        );
         assert_eq!(
             test.commands(),
             [
                 Command::PointerVisible(true),
-                Command::Move { dx: 1, dy: 2 }
+                Command::Move {
+                    dx: 1,
+                    dy: 2,
+                    measured: Some(0)
+                }
             ]
         );
         assert_eq!(test.state(|s| s.status.connected[0].name.clone()), "TV a");
@@ -1329,13 +1407,16 @@ mod tests {
         test.commands();
         test.state(|s| {
             let config = s.config.as_mut().unwrap();
-            config.smoothing = 2;
+            config.motion_buffer = MotionBuffer::Fixed(2);
             config.tvs.remove(1);
         });
         test.event(Event::Reload);
         assert!(matches!(
             test.commands()[..],
-            [Command::Settings(Settings { smoothing: 2, .. })]
+            [Command::Settings(Settings {
+                motion_buffer: MotionBuffer::Fixed(2),
+                ..
+            })]
         ));
         assert_eq!(test.state(|s| s.to_tv.clone()), [(2, "close")]);
         // The other TV may be connected through a network that is not allowed any more.
@@ -1346,8 +1427,60 @@ mod tests {
         // Unreadable settings change nothing.
         test.state(|s| s.config = None);
         test.event(Event::Reload);
-        assert_eq!(test.director.config.smoothing, 2);
+        assert_eq!(test.director.config.motion_buffer, MotionBuffer::Fixed(2));
         assert!(matches!(test.problem(), Some(Problem::BadConfig { .. })));
+    }
+
+    #[test]
+    fn the_tvs_know_when_the_screens_of_the_pc_go_dark() {
+        let mut test = Test::new();
+        test.connect(1, 0);
+        assert!(
+            test.state(|s| s.display.clone()) == [(1, true)],
+            "told right away"
+        );
+        let saver = |running| Event::AgentReport {
+            agent: 1,
+            report: Report::ScreenSaver { running },
+        };
+        test.event(saver(true));
+        test.event(Event::ConsoleDisplay { on: false });
+        test.event(saver(false));
+        assert_eq!(
+            test.state(|s| s.display.clone()),
+            [(1, true), (1, false)],
+            "only changes"
+        );
+        test.connect(2, 1);
+        assert_eq!(
+            test.state(|s| s.display.last().copied()),
+            Some((2, false)),
+            "told right away"
+        );
+        test.event(Event::ConsoleDisplay { on: true });
+        assert_eq!(
+            test.state(|s| s.display[3..].to_vec()),
+            [(1, true), (2, true)]
+        );
+        // An agent that ends cannot say any more that the screen saver runs.
+        test.event(saver(true));
+        test.crash(1);
+        assert_eq!(test.state(|s| s.display.last().copied()), Some((2, true)));
+    }
+
+    #[test]
+    fn outdated_tv_apps_are_a_problem_until_they_connect() {
+        let mut test = Test::new();
+        test.event(Event::TvAppOutdated(Ipv4Addr::LOCALHOST.into()));
+        assert!(matches!(
+            test.problem(),
+            Some(Problem::TvAppOutdated { .. })
+        ));
+        test.connect(1, 0);
+        assert_eq!(test.problem(), None);
+        test.event(Event::TvAppOutdated(Ipv4Addr::LOCALHOST.into()));
+        test.wait(UNKNOWN_TV_INTERVAL);
+        assert_eq!(test.problem(), None);
     }
 
     #[test]

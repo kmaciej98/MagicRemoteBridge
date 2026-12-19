@@ -96,6 +96,7 @@ export interface Option<T> {
 
 interface SelectProps<T> {
   id?: string;
+  describedBy?: string;
   label?: string;
   value: T;
   options: Option<T>[];
@@ -104,12 +105,13 @@ interface SelectProps<T> {
 }
 
 /** A native list, so that keyboard and screen readers work as everywhere else. Values may be of any type. */
-export function Select<T>({ id, label, value, options, onChange, disabled }: SelectProps<T>) {
+export function Select<T>({ id, describedBy, label, value, options, onChange, disabled }: SelectProps<T>) {
   return (
     <span class="select">
       <select
         id={id}
         aria-label={label}
+        aria-describedby={describedBy}
         disabled={disabled}
         value={String(options.findIndex((option) => option.value === value))}
         onChange={(event) => {

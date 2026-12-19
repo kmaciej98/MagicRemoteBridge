@@ -18,7 +18,7 @@ use std::{
 
 use crate::{
     agent::{
-        self, cursor, Command, InputEvent, InputSink, PointerControl, Queue, Report, Surroundings,
+        self, cursor, Command, InputEvent, InputSink, PointerControl, Queue, Reports, Surroundings,
         WindowsInput,
     },
     config::Config,
@@ -235,11 +235,9 @@ fn start_reports(
     events: SyncSender<Event>,
 ) -> Result<()> {
     let work = move || {
+        let mut reports = Reports::default();
         while crate::win::sync::wait_any(&[end.handle()], Some(Duration::from_secs(1))).is_none() {
-            if *wanted.lock().unwrap_or_else(PoisonError::into_inner) {
-                let report = Report::Idle {
-                    seconds: agent::idle_seconds(),
-                };
+            for report in reports.due(*wanted.lock().unwrap_or_else(PoisonError::into_inner)) {
                 let _ = events.send(Event::AgentReport { agent, report });
             }
         }

@@ -26,6 +26,10 @@ use windows::{
     Win32::{
         Foundation::{ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, NO_ERROR},
         System::{
+            Power::{
+                RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+                POWERBROADCAST_SETTING,
+            },
             RemoteDesktop::WTSSESSION_NOTIFICATION,
             Services::{
                 RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
@@ -36,9 +40,11 @@ use windows::{
                 SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
                 SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
             },
+            SystemServices::GUID_CONSOLE_DISPLAY_STATE,
         },
         UI::WindowsAndMessaging::{
-            PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+            DEVICE_NOTIFY_SERVICE_HANDLE, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+            PBT_POWERSETTINGCHANGE, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -162,6 +168,8 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
         unsafe { RegisterServiceCtrlHandlerExW(&win::wide(NAME), Some(control_handler), None) };
     let Ok(handle) = handle else { return };
     let _ = HANDLE.set(ServiceHandle(handle));
+    // Windows reports the state of the screens at once and then each time it changes. Without it the TVs assume they are on.
+    let _display = DisplayNotification::register(handle);
     report(SERVICE_START_PENDING, 0, START_HINT);
 
     log::log_panics();
@@ -229,6 +237,15 @@ unsafe extern "system" fn control_handler(
         }
         SERVICE_CONTROL_POWEREVENT => match kind {
             PBT_APMSUSPEND => vec![Event::Suspend],
+            PBT_POWERSETTINGCHANGE => {
+                // SAFETY: For this event Windows passes a POWERBROADCAST_SETTING, followed by as many bytes as it says.
+                let on = unsafe {
+                    console_display_on(data.cast::<POWERBROADCAST_SETTING>().cast_const())
+                };
+                on.map(|on| Event::ConsoleDisplay { on })
+                    .into_iter()
+                    .collect()
+            }
             // Also after a fast startup, for which Windows does not start services but wakes them up.
             PBT_APMRESUMEAUTOMATIC => vec![Event::SessionChanged],
             _ => vec![],
@@ -249,6 +266,50 @@ unsafe extern "system" fn control_handler(
         }
     }
     NO_ERROR.0
+}
+
+/// Reads the state of the screens from a power setting event. `None` if the event is about something else.
+///
+/// # Safety
+/// `setting` is null or points to a valid POWERBROADCAST_SETTING with `DataLength` bytes of data.
+unsafe fn console_display_on(setting: *const POWERBROADCAST_SETTING) -> Option<bool> {
+    // SAFETY: Null or valid, as the caller promises.
+    let setting = unsafe { setting.as_ref() }?;
+    if setting.PowerSetting != GUID_CONSOLE_DISPLAY_STATE || setting.DataLength < 4 {
+        return None;
+    }
+    // SAFETY: There are at least four bytes, which need not be aligned.
+    let state = unsafe { setting.Data.as_ptr().cast::<u32>().read_unaligned() };
+    // 0 is off, 1 on, 2 dimmed.
+    Some(state == 1)
+}
+
+/// Asks Windows for the state of the screens, until the service ends.
+struct DisplayNotification(HPOWERNOTIFY);
+
+impl DisplayNotification {
+    fn register(service: SERVICE_STATUS_HANDLE) -> Option<Self> {
+        let recipient = windows::Win32::Foundation::HANDLE(service.0);
+        // SAFETY: The handle of the service is valid for the life of the process, and the GUID is a constant.
+        let result = unsafe {
+            RegisterPowerSettingNotification(
+                recipient,
+                &GUID_CONSOLE_DISPLAY_STATE,
+                DEVICE_NOTIFY_SERVICE_HANDLE,
+            )
+        };
+        result
+            .map(Self)
+            .inspect_err(|e| log::warning!("The state of the screens is not known: {e}"))
+            .ok()
+    }
+}
+
+impl Drop for DisplayNotification {
+    fn drop(&mut self) {
+        // SAFETY: Registered above and not used any more.
+        let _ = unsafe { UnregisterPowerSettingNotification(self.0) };
+    }
 }
 
 /// Windows, as the director sees it.

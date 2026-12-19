@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::MouseButton;
+use crate::config::{MotionBuffer, MouseButton};
 
 /// From the service to the agent. Never log one: it can be a typed character or a command of the user.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,6 +17,8 @@ pub enum Command {
     Move {
         dx: i16,
         dy: i16,
+        /// When the TV measured it, in microseconds of a clock of its own that never goes back.
+        measured: Option<i64>,
     },
     Mouse {
         button: MouseButton,
@@ -53,7 +55,7 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    pub smoothing: u8,
+    pub motion_buffer: MotionBuffer,
     pub keep_cursor: bool,
     /// [`crate::config::Config::pointer_size`].
     pub pointer_size: u8,
@@ -64,7 +66,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            smoothing: 0,
+            motion_buffer: MotionBuffer::Auto,
             keep_cursor: false,
             pointer_size: crate::config::DEFAULT_POINTER_SIZE,
             report_idle: false,
@@ -77,4 +79,6 @@ impl Default for Settings {
 pub enum Report {
     /// Time since the last input of any kind in the session, from the remote or anything else.
     Idle { seconds: u32 },
+    /// Whether the screen saver of Windows runs in the session. Sent when the agent starts and when it changes.
+    ScreenSaver { running: bool },
 }

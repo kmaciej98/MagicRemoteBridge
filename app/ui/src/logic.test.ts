@@ -38,14 +38,14 @@ test("keys that Windows cannot name are refused", () => {
   expect(keyCode({ code: "KeyA", keyCode: 229 })).toBeNull();
 });
 
-const stateWith = (smoothing: number) => ({ settings: { smoothing } }) as State;
+const stateWith = (pointerSize: number) => ({ settings: { pointerSize } }) as State;
 const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 test("only the newest change is saved and shown", async () => {
   const saved: number[] = [];
   const shown: number[] = [];
   const queue = new SaveQueue(
-    (state) => shown.push(state.settings.smoothing),
+    (state) => shown.push(state.settings.pointerSize),
     () => expect.unreachable(),
   );
   for (const value of [1, 2, 3, 4]) {
@@ -63,7 +63,7 @@ test("after a failure the next change is still saved", async () => {
   const errors: unknown[] = [];
   const shown: number[] = [];
   const queue = new SaveQueue(
-    (state) => shown.push(state.settings.smoothing),
+    (state) => shown.push(state.settings.pointerSize),
     (error) => errors.push(error),
   );
   queue.add("settings", () => Promise.reject("disk full"));

@@ -36,8 +36,10 @@ export interface Settings {
   port: number;
   /** Network adapter id, null for all. */
   adapter: string | null;
-  /** 0 to 10. */
-  smoothing: number;
+  /** Percent of the normal size, `pointerSizes.min` to `pointerSizes.max`. */
+  pointerSize: number;
+  /** Milliseconds of motion held back to even it out, null for automatic. */
+  motionBufferMs: number | null;
   keepCursor: boolean;
   autoShutdownMinutes: number | null;
   bindings: Record<ButtonId, Action>;
@@ -98,6 +100,8 @@ export interface State {
   adapters: Adapter[];
   /** Ports that the browser of the TV refuses to connect to. */
   blockedPorts: number[];
+  /** Limits of `Settings.pointerSize`. */
+  pointerSizes: { min: number; max: number; default: number };
 }
 
 /** See `crates/host/src/status.rs`. */
@@ -108,6 +112,7 @@ export type Problem =
   | { type: "bad_config"; reason: string }
   | { type: "no_input"; reason: string }
   | { type: "unknown_tv"; address: string }
+  | { type: "tv_app_outdated"; address: string }
   | { type: "other_users_logged_on" };
 
 export interface Status {

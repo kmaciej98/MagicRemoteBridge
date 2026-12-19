@@ -17,6 +17,8 @@ use mrb_link::{accept, PairingKey, PcMessage, TvMessage};
 const ASK_CONFIRM_SHUT_DOWN: u16 = 60_001;
 const ASK_TOGGLE_KEYBOARD: u16 = 60_002;
 const ASK_CLOSE: u16 = 60_003;
+const ASK_DISPLAY_OFF: u16 = 60_004;
+const ASK_DISPLAY_ON: u16 = 60_005;
 
 fn main() -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -55,6 +57,14 @@ fn serve(number: usize, stream: TcpStream, key: &PairingKey) {
                 code: ASK_TOGGLE_KEYBOARD,
                 ..
             }) => PcMessage::ToggleKeyboard,
+            Ok(TvMessage::Key {
+                code: ASK_DISPLAY_OFF,
+                ..
+            }) => PcMessage::PcDisplay { active: false },
+            Ok(TvMessage::Key {
+                code: ASK_DISPLAY_ON,
+                ..
+            }) => PcMessage::PcDisplay { active: true },
             Ok(TvMessage::Key {
                 code: ASK_CLOSE, ..
             }) => {

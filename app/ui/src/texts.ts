@@ -111,6 +111,8 @@ const en = {
     noInputHint: "Restart the PC. If that does not help, the log may say why.",
     unknownTv: "Install the app on the TV again",
     unknownTvHint: (address: string) => `The app on the TV at ${address} was installed from another PC.`,
+    tvAppOutdated: "The app on the TV is out of date",
+    tvAppOutdatedHint: "Install it again so that the remote works again.",
     otherUsers: "The PC was not shut down",
     otherUsersHint: "Somebody else is logged on. They have to log off first.",
     badConfig: "The settings cannot be read",
@@ -187,11 +189,9 @@ const en = {
 
   pointer: {
     heading: "Pointer",
-    smoothing: "Smoothing",
-    smoothingHint: "More is softer, less reacts faster.",
-    smoothingValue: (value: number) => (value === 0 ? "Off" : `${value} of 10`),
-    faster: "Faster",
-    smoother: "Softer",
+    size: "Cursor size",
+    sizeHint: "The size of the app cursor on the TV.",
+    percent: (value: number) => `${value}%`,
     keepCursor: "Keep the app cursor when I use a normal mouse",
     keepCursorHint: "Otherwise your own cursor comes back.",
   },
@@ -201,6 +201,10 @@ const en = {
 
   advanced: {
     heading: "Advanced",
+    motionBuffer: "Motion buffer",
+    motionBufferHint: "Evens out the cursor when the network delivers data unevenly. More is smoother, but with a delay.",
+    motionBufferAuto: "Automatic",
+    milliseconds: (value: number) => `${value} ms`,
     adapter: "Network adapter",
     adapterAll: "Automatic",
     adapterMissing: "Not connected",
@@ -374,6 +378,8 @@ const pl: Texts = {
     noInputHint: "Uruchom komputer ponownie. Jeśli to nie pomoże, przyczyna może być w dzienniku.",
     unknownTv: "Zainstaluj aplikację na telewizorze ponownie",
     unknownTvHint: (address) => `Aplikacja na telewizorze o adresie ${address} została zainstalowana z innego komputera.`,
+    tvAppOutdated: "Aplikacja na telewizorze jest nieaktualna",
+    tvAppOutdatedHint: "Zainstaluj ją ponownie, aby pilot znów działał.",
     otherUsers: "Komputer nie został wyłączony",
     otherUsersHint: "Jest na nim zalogowany ktoś jeszcze. Najpierw musi się wylogować.",
     badConfig: "Nie można odczytać ustawień",
@@ -450,11 +456,9 @@ const pl: Texts = {
 
   pointer: {
     heading: "Kursor",
-    smoothing: "Wygładzanie ruchu",
-    smoothingHint: "Więcej to łagodniejszy ruch, mniej to szybsza reakcja.",
-    smoothingValue: (value) => (value === 0 ? "Wyłączone" : `${value} z 10`),
-    faster: "Szybciej",
-    smoother: "Łagodniej",
+    size: "Rozmiar kursora",
+    sizeHint: "Wielkość kursora aplikacji na telewizorze.",
+    percent: (value) => `${value}%`,
     keepCursor: "Zostaw kursor aplikacji, gdy używam zwykłej myszy",
     keepCursorHint: "W przeciwnym razie wraca Twój kursor.",
   },
@@ -464,6 +468,11 @@ const pl: Texts = {
 
   advanced: {
     heading: "Zaawansowane",
+    motionBuffer: "Bufor ruchu",
+    motionBufferHint:
+      "Wyrównuje ruch kursora, gdy sieć dostarcza dane nierówno. Większy bufor to płynniej, ale z opóźnieniem.",
+    motionBufferAuto: "Automatycznie",
+    milliseconds: (value) => `${value} ms`,
     adapter: "Karta sieciowa",
     adapterAll: "Automatycznie",
     adapterMissing: "Niepodłączona",

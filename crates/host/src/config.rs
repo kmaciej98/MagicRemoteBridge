@@ -18,7 +18,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::{error::Context, paths, win, Error, Result};
 
 pub const DEFAULT_PORT: u16 = 41230;
-pub const MAX_SMOOTHING: u8 = 10;
+/// The longest fixed time that movement may wait, see [`MotionBuffer`].
+pub const MAX_MOTION_BUFFER_MS: u8 = 100;
 /// Longer commands do not fit into a command line of cmd.exe.
 pub const MAX_COMMAND_LENGTH: usize = 8000;
 /// More keys at once make no sense and would only be a mistake.
@@ -46,8 +47,8 @@ pub struct Config {
     pub port: u16,
     /// [`crate::net::Adapter::id`] of the only adapter to use, or `None` for all of them.
     pub adapter: Option<String>,
-    /// 0 (off) to [`MAX_SMOOTHING`].
-    pub smoothing: u8,
+    /// How long the movement of the remote waits, so that it can be played as evenly as it was measured.
+    pub motion_buffer: MotionBuffer,
     /// Keep the app's cursor until the TV disconnects, also while the ordinary mouse is used.
     pub keep_cursor: bool,
     /// [`MIN_POINTER_SIZE`] to [`MAX_POINTER_SIZE`] percent.
@@ -64,12 +65,48 @@ impl Default for Config {
             version: FORMAT_VERSION,
             port: DEFAULT_PORT,
             adapter: None,
-            smoothing: 6,
+            motion_buffer: MotionBuffer::Auto,
             keep_cursor: false,
             pointer_size: DEFAULT_POINTER_SIZE,
             auto_shutdown_minutes: None,
             bindings: Bindings::default(),
             tvs: Vec::new(),
+        }
+    }
+}
+
+/// How long the movement of the remote waits before it is played. In the settings file `"auto"` or a number of
+/// milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MotionBuffer {
+    /// As long as the network needs: a little more than most messages are delayed, at most 100 ms.
+    #[default]
+    Auto,
+    /// 0 to [`MAX_MOTION_BUFFER_MS`] milliseconds. 0 moves the cursor as soon as a message arrives.
+    Fixed(u8),
+}
+
+impl Serialize for MotionBuffer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Fixed(ms) => serializer.serialize_u8(*ms),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MotionBuffer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            Milliseconds(u8),
+            Text(String),
+        }
+        match Form::deserialize(deserializer)? {
+            Form::Milliseconds(ms) => Ok(Self::Fixed(ms)),
+            Form::Text(text) if text == "auto" => Ok(Self::Auto),
+            Form::Text(text) => Err(de::Error::custom(format!("not a motion buffer: {text:?}"))),
         }
     }
 }
@@ -520,7 +557,9 @@ impl Config {
     /// Brings values from a file that was edited by hand into their limits.
     fn repair(&mut self) {
         self.version = FORMAT_VERSION;
-        self.smoothing = self.smoothing.min(MAX_SMOOTHING);
+        if let MotionBuffer::Fixed(ms) = &mut self.motion_buffer {
+            *ms = (*ms).min(MAX_MOTION_BUFFER_MS);
+        }
         self.pointer_size = self.pointer_size.clamp(MIN_POINTER_SIZE, MAX_POINTER_SIZE);
         // Zero minutes would shut the PC down at once.
         self.auto_shutdown_minutes = self.auto_shutdown_minutes.filter(|&m| m > 0);
@@ -581,7 +620,7 @@ mod tests {
         let folder = TempFolder::new();
         let file = folder.path().join("config.json");
         let mut config = Config {
-            smoothing: 3,
+            motion_buffer: MotionBuffer::Fixed(30),
             auto_shutdown_minutes: Some(30),
             ..Config::default()
         };
@@ -631,12 +670,12 @@ mod tests {
 
     #[test]
     fn limits_are_enforced() {
-        let text = br#"{"smoothing":200,"auto_shutdown_minutes":0,"bindings":{
+        let text = br#"{"motion_buffer":250,"auto_shutdown_minutes":0,"bindings":{
             "key_404":{"type":"keys","keys":[0]},"key_405":{"type":"nothing"}}}"#;
         let config = Config::parse(text).unwrap();
         assert_eq!(
-            (config.smoothing, config.auto_shutdown_minutes),
-            (MAX_SMOOTHING, None)
+            (config.motion_buffer, config.auto_shutdown_minutes),
+            (MotionBuffer::Fixed(MAX_MOTION_BUFFER_MS), None)
         );
         assert!(config.bindings.is_default(RemoteButton::Key(404)));
         assert_eq!(config.bindings.get(RemoteButton::Key(405)), Action::Nothing);
@@ -687,6 +726,18 @@ mod tests {
             default_action(RemoteButton::Key(405)),
             Action::Keys { keys: vec![0x5B] }
         );
+    }
+
+    #[test]
+    fn motion_buffer() {
+        // Older files have a smoothing instead, which is not used any more.
+        let config = Config::parse(br#"{"version":2,"smoothing":6}"#).unwrap();
+        assert_eq!(config.motion_buffer, MotionBuffer::Auto);
+        let config = Config::parse(br#"{"motion_buffer":40}"#).unwrap();
+        assert_eq!(config.motion_buffer, MotionBuffer::Fixed(40));
+        assert!(Config::parse(br#"{"motion_buffer":"soon"}"#).is_err());
+        let text = serde_json::to_string(&Config::default()).unwrap();
+        assert!(text.contains(r#""motion_buffer":"auto""#));
     }
 
     #[test]

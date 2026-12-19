@@ -123,7 +123,13 @@ impl Fixture {
     }
 
     fn connect_tv(&self) -> (TvReceiver, TvSender) {
-        self.connect(&self.config.tvs[0].pairing_key).unwrap()
+        let (mut receiver, sender) = self.connect(&self.config.tvs[0].pairing_key).unwrap();
+        // The first thing every TV hears.
+        assert_eq!(
+            receiver.recv().unwrap(),
+            PcMessage::PcDisplay { active: true }
+        );
+        (receiver, sender)
     }
 }
 
@@ -161,8 +167,12 @@ fn a_session_with_the_remote() {
         .pc
         .wait_for("the cursor", |pc| pc.pointer == ["show", "neutral"]);
 
-    for _ in 0..20 {
-        send(TvMessage::Move { dx: 15, dy: -5 });
+    for time in 0..20 {
+        send(TvMessage::Move {
+            dx: 15,
+            dy: -5,
+            time: time * 10,
+        });
         thread::sleep(Duration::from_millis(5));
     }
     send(TvMessage::Button { pressed: true });

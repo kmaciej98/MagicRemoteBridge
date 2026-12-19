@@ -149,7 +149,7 @@ mod tests {
         },
         *,
     };
-    use crate::config::MouseButton;
+    use crate::config::{MotionBuffer, MouseButton};
 
     #[test]
     fn works_and_stops() {
@@ -172,7 +172,7 @@ mod tests {
             }
         });
         queue.push(Command::Settings(Settings {
-            smoothing: 10,
+            motion_buffer: MotionBuffer::Fixed(100),
             ..Settings::default()
         }));
         queue.push(Command::Connected(true));
@@ -181,7 +181,16 @@ mod tests {
             command: "notepad".into(),
         });
         let begin = Instant::now();
-        queue.push(Command::Move { dx: 300, dy: 0 });
+        // Measured every 10 ms and sent at once.
+        for i in 0..10 {
+            let measured = Some(i * 10_000);
+            queue.push(Command::Move {
+                dx: 30,
+                dy: 0,
+                measured,
+            });
+            thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(
             started.recv_timeout(Duration::from_secs(5)).unwrap(),
             "notepad"
@@ -205,7 +214,7 @@ mod tests {
             moves.extend(recorder.take());
             thread::sleep(STEP);
         }
-        assert!(begin.elapsed() >= Duration::from_millis(140));
+        assert!(begin.elapsed() >= Duration::from_millis(100), "it waited");
         assert!(moves.len() > 30, "{} steps are not smooth", moves.len());
 
         queue.push(Command::Mouse {

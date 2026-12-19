@@ -7,7 +7,11 @@
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use mrb_host::{
-    config::{default_action, Action, Config, InstallState, RemoteButton, TvConfig, KNOWN_BUTTONS},
+    config::{
+        default_action, Action, Config, InstallState, MotionBuffer, RemoteButton, TvConfig,
+        DEFAULT_POINTER_SIZE, KNOWN_BUTTONS, MAX_MOTION_BUFFER_MS, MAX_POINTER_SIZE,
+        MIN_POINTER_SIZE,
+    },
     net::{self, Adapter},
     VERSION,
 };
@@ -44,6 +48,14 @@ pub struct State {
     adapters: Vec<AdapterView>,
     /// Ports that the TV cannot connect to, from the list in mrb-link, so that the page has the same.
     blocked_ports: &'static [u16],
+    pointer_sizes: PointerSizes,
+}
+
+#[derive(Serialize)]
+struct PointerSizes {
+    min: u8,
+    max: u8,
+    default: u8,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -51,7 +63,9 @@ pub struct State {
 pub struct Settings {
     pub port: u16,
     adapter: Option<String>,
-    smoothing: u8,
+    pointer_size: u8,
+    /// Milliseconds, `None` for automatic.
+    motion_buffer_ms: Option<u8>,
     keep_cursor: bool,
     auto_shutdown_minutes: Option<u32>,
     bindings: Bindings,
@@ -110,6 +124,11 @@ impl State {
             tvs: config.tvs.iter().map(|tv| Tv::of(tv, config)).collect(),
             adapters: adapters(net::adapters()),
             blocked_ports: mrb_link::BROWSER_BLOCKED_PORTS,
+            pointer_sizes: PointerSizes {
+                min: MIN_POINTER_SIZE,
+                max: MAX_POINTER_SIZE,
+                default: DEFAULT_POINTER_SIZE,
+            },
         }
     }
 }
@@ -119,7 +138,11 @@ impl Settings {
         Self {
             port: config.port,
             adapter: config.adapter.clone(),
-            smoothing: config.smoothing,
+            pointer_size: config.pointer_size,
+            motion_buffer_ms: match config.motion_buffer {
+                MotionBuffer::Auto => None,
+                MotionBuffer::Fixed(ms) => Some(ms),
+            },
             keep_cursor: config.keep_cursor,
             auto_shutdown_minutes: config.auto_shutdown_minutes,
             bindings: KNOWN_BUTTONS.map(|b| (b, config.bindings.get(b))).into(),
@@ -129,7 +152,11 @@ impl Settings {
     pub fn apply_to(self, config: &mut Config) {
         config.port = self.port;
         config.adapter = self.adapter;
-        config.smoothing = self.smoothing;
+        config.pointer_size = self.pointer_size.clamp(MIN_POINTER_SIZE, MAX_POINTER_SIZE);
+        config.motion_buffer = match self.motion_buffer_ms {
+            None => MotionBuffer::Auto,
+            Some(ms) => MotionBuffer::Fixed(ms.min(MAX_MOTION_BUFFER_MS)),
+        };
         config.keep_cursor = self.keep_cursor;
         config.auto_shutdown_minutes = self.auto_shutdown_minutes;
         for (button, action) in self.bindings {
@@ -222,7 +249,8 @@ mod tests {
     #[test]
     fn settings_survive_the_way_through_the_page() {
         let mut config = Config::default();
-        config.smoothing = 3;
+        config.pointer_size = 120;
+        config.motion_buffer = MotionBuffer::Fixed(20);
         config.port = 5000;
         config.bindings.set(RemoteButton::Key(404), Action::Nothing);
         let mut copy = Config::default();

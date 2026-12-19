@@ -36,6 +36,7 @@ import {
   type IconName,
   type Option,
 } from "./components";
+import pointer from "../../icons/pointer.svg";
 import { Pair } from "./pair";
 import { SaveQueue } from "./saving";
 import type { Texts } from "./texts";
@@ -200,7 +201,17 @@ export function Settings({ version }: { version: string }) {
   return (
     <main>
       <h1 class="visually-hidden">{t.productName}</h1>
-      <StatusLine state={state} status={status} onAdvanced={openAdvanced} />
+      <StatusLine
+        state={state}
+        status={status}
+        onAdvanced={openAdvanced}
+        locked={installing}
+        onInstall={(target) => {
+          // The progress is shown on the card of that TV.
+          setSelected(target.id);
+          void install(target);
+        }}
+      />
       {failure !== null && <FailureMessage failure={toFailure(failure)} />}
 
       <Section heading={t.tv.heading}>
@@ -226,7 +237,11 @@ export function Settings({ version }: { version: string }) {
 
       <Section heading={t.pointer.heading}>
         <Card>
-          <Smoothing value={state.settings.smoothing} onChange={(smoothing) => saveSettings({ smoothing })} />
+          <PointerSize
+            value={state.settings.pointerSize}
+            limits={state.pointerSizes}
+            onChange={(pointerSize) => saveSettings({ pointerSize })}
+          />
           <Row
             label={t.pointer.keepCursor}
             hint={t.pointer.keepCursorHint}
@@ -309,6 +324,9 @@ function StatusLine(props: {
   state: State;
   status: Status | "unknown" | null;
   onAdvanced: (control: "port" | "adapter") => void;
+  onInstall: (tv: Tv) => void;
+  /** An installation is running. */
+  locked: boolean;
 }) {
   const { t, backend } = useUi();
   const { busy, failure, run } = useTask();
@@ -320,6 +338,7 @@ function StatusLine(props: {
     adapter: () => props.onAdvanced("adapter"),
     log: () => void run(() => backend.openLogs()),
     startService: () => void run(() => backend.startService()),
+    install: props.onInstall,
   });
   return (
     <>
@@ -330,7 +349,7 @@ function StatusLine(props: {
           <p class="hint">{view.hint}</p>
         </div>
         {view.action && (
-          <Button disabled={busy} onClick={view.action.run}>
+          <Button disabled={busy || props.locked} onClick={view.action.run}>
             {view.action.label}
           </Button>
         )}
@@ -347,7 +366,13 @@ function describe(
   state: State,
   status: Status,
   t: Texts,
-  run: { port: () => void; adapter: () => void; log: () => void; startService: () => void },
+  run: {
+    port: () => void;
+    adapter: () => void;
+    log: () => void;
+    startService: () => void;
+    install: (tv: Tv) => void;
+  },
 ): StatusView {
   const s = t.status;
   const bad = (title: string, hint: string, label?: string, action?: () => void): StatusView => ({
@@ -376,6 +401,12 @@ function describe(
       return bad(s.otherUsers, s.otherUsersHint);
     case "bad_config":
       return bad(s.badConfig, s.badConfigHint, s.openLog, run.log);
+    case "tv_app_outdated": {
+      const tv = state.tvs.find(({ address }) => address === problem.address);
+      return tv
+        ? bad(s.tvAppOutdated, s.tvAppOutdatedHint, t.tv.installAgain, () => run.install(tv))
+        : bad(s.tvAppOutdated, s.tvAppOutdatedHint);
+    }
   }
 
   if (status.connected.length > 0) {
@@ -518,35 +549,46 @@ function RemoveTv(props: { tv: Tv; onClose: () => void; onRemoved: (state: State
 
 /* Pointer */
 
-function Smoothing({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+/** A slider with a preview of the cursor in its size. */
+function PointerSize(props: { value: number; limits: State["pointerSizes"]; onChange: (value: number) => void }) {
   const { t } = useUi();
+  const { value, limits } = props;
+  const filled = ((value - limits.min) / (limits.max - limits.min)) * 100;
   return (
-    <div class="slider">
-      <label class="label" for="smoothing">
-        {t.pointer.smoothing}
+    <div class="slider pointer-size">
+      <label class="label" for="pointer-size">
+        {t.pointer.size}
       </label>
-      <output for="smoothing">{t.pointer.smoothingValue(value)}</output>
+      <output for="pointer-size">{t.pointer.percent(value)}</output>
+      <div class="preview" aria-hidden="true">
+        <img src={pointer} alt="" style={{ width: `${(PREVIEW_PX * value) / 100}px` }} />
+      </div>
       <input
-        id="smoothing"
+        id="pointer-size"
         type="range"
-        min={0}
-        max={10}
+        min={limits.min}
+        max={limits.max}
+        step={5}
         value={value}
-        style={{ "--filled": `${value * 10}%` }}
-        aria-valuetext={t.pointer.smoothingValue(value)}
-        aria-describedby="smoothing-hint"
-        onInput={(event) => onChange(event.currentTarget.valueAsNumber)}
+        style={{ "--filled": `${filled}%` }}
+        aria-valuetext={t.pointer.percent(value)}
+        aria-describedby="pointer-size-hint"
+        onInput={(event) => props.onChange(event.currentTarget.valueAsNumber)}
       />
-      <p class="hint" id="smoothing-hint">
-        {t.pointer.smoothingHint}
+      <p class="hint" id="pointer-size-hint">
+        {t.pointer.sizeHint}
       </p>
     </div>
   );
 }
 
+/** Height of the cursor in the preview at 100 %: what it is on a 1080p TV, at half the size of the window. */
+const PREVIEW_PX = 48;
+
 /* Advanced */
 
 const SHUTDOWN_MINUTES = [30, 60, 120, 180, 240];
+const MOTION_BUFFER_MS = [0, 10, 20, 30, 50, 75, 100];
 const LONG_PRESS_MS = [400, 600, 800, 1000, 1200, 1500];
 
 /** The usual choices, and the current value if it is not one of them. */
@@ -606,6 +648,25 @@ function Advanced(props: {
                 })),
               ]}
               onChange={(autoShutdownMinutes) => onSettings({ autoShutdownMinutes })}
+            />
+          )}
+        />
+        <Row
+          label={a.motionBuffer}
+          hint={a.motionBufferHint}
+          control={({ id, describedBy }) => (
+            <Select<number | null>
+              id={id}
+              describedBy={describedBy}
+              value={settings.motionBufferMs}
+              options={[
+                { value: null, label: a.motionBufferAuto },
+                ...withCurrent(MOTION_BUFFER_MS, settings.motionBufferMs).map((ms) => ({
+                  value: ms,
+                  label: a.milliseconds(ms),
+                })),
+              ]}
+              onChange={(motionBufferMs) => onSettings({ motionBufferMs })}
             />
           )}
         />

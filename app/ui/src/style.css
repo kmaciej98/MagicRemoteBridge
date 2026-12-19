@@ -435,8 +435,19 @@ input.monospaced {
 }
 
 .slider input,
-.slider .hint {
+.slider .hint,
+.slider .preview {
   grid-column: 1 / -1;
+}
+
+/* Room for the largest cursor, so that the slider does not move while it is dragged. */
+.pointer-size .preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 112px;
+  border-radius: 6px;
+  background: repeating-conic-gradient(light-dark(#e8e8ec, #333) 0 25%, light-dark(#f6f6f8, #3c3c3c) 0 50%) 0 0 / 16px 16px;
 }
 
 input[type="range"] {

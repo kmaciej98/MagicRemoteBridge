@@ -8,19 +8,24 @@ import { before, beforeEach, mock, test } from "node:test";
 /** What each call answers: a list of replies, sent one after the other. Missing means no answer. */
 const answers = new Map<string, string[]>();
 const bridges: FakeBridge[] = [];
+/** Answers that depend on the parameters, when `answers` has none for the call. */
+let respond: ((bridge: FakeBridge) => string[]) | undefined;
 
 class FakeBridge {
   onservicecallback: ((reply: string) => void) | null = null;
   uri = "";
+  parameters: Record<string, unknown> = {};
   cancelled = false;
 
   constructor() {
     bridges.push(this);
   }
 
-  call(uri: string): void {
+  call(uri: string, parameters: string): void {
     this.uri = uri;
-    for (const reply of answers.get(uri) ?? []) setTimeout(() => this.onservicecallback?.(reply), 0);
+    this.parameters = JSON.parse(parameters) as Record<string, unknown>;
+    const replies = answers.get(uri) ?? respond?.(this) ?? [];
+    for (const reply of replies) setTimeout(() => this.onservicecallback?.(reply), 0);
   }
 
   cancel(): void {
@@ -30,14 +35,17 @@ class FakeBridge {
 
 let webos: typeof import("../src/app/webos.ts");
 let sensors: typeof import("../src/app/sensors.ts");
+let power: typeof import("../src/app/power.ts");
 
 before(async () => {
   Object.assign(globalThis, { window: globalThis, PalmServiceBridge: FakeBridge });
   webos = await import("../src/app/webos.ts");
   sensors = await import("../src/app/sensors.ts");
+  power = await import("../src/app/power.ts");
 });
 
 beforeEach(() => {
+  respond = undefined;
   answers.clear();
   bridges.length = 0;
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -125,5 +133,85 @@ test("measurements that are not numbers are not used", () => {
   tick(0);
   assert.equal(samples.length, 1);
   remote.active = false;
+  mock.timers.reset();
+});
+
+const REGISTER = "luna://com.webos.service.tvpower/power/registerScreenSaverRequest";
+const RESPOND = "luna://com.webos.service.tvpower/power/responseScreenSaverRequest";
+const TAKEN = '{"returnValue":false,"errorCode":"-3","errorText":"The client is already registered","subscribed":false}';
+
+/** The screensaver service of webOS 6.5: a name can be registered only once. */
+function screensaverService(taken: string[]): void {
+  respond = (bridge) => {
+    if (bridge.uri !== REGISTER) return ['{"returnValue":true}'];
+    const name = String(bridge.parameters["clientName"]);
+    if (taken.includes(name)) return [TAKEN];
+    taken.push(name);
+    return ['{"returnValue":true,"subscribed":true}'];
+  };
+}
+
+const registrations = (): FakeBridge[] => bridges.filter((b) => b.uri === REGISTER);
+
+/** The TV wants to start the screensaver. Returns the answer. */
+function ask(timestamp: string): Record<string, unknown> | undefined {
+  const registration = registrations().filter((b) => !b.cancelled).at(-1)!;
+  registration.onservicecallback?.(JSON.stringify({ returnValue: true, timestamp }));
+  return bridges.filter((b) => b.uri === RESPOND).at(-1)?.parameters;
+}
+
+test("the screensaver is answered every time, as the app wants", () => {
+  screensaverService([]);
+  let allowed = false;
+  new power.Screensaver("app.id", () => allowed).start();
+  tick(0);
+  assert.deepEqual(ask("1"), { clientName: "app.id", ack: false, timestamp: "1" });
+  allowed = true;
+  assert.deepEqual(ask("2"), { clientName: "app.id", ack: true, timestamp: "2" });
+  assert.equal(registrations().length, 1);
+  assert.equal(registrations()[0]!.cancelled, false);
+  mock.timers.reset();
+});
+
+test("a name that is still registered is replaced by another one", () => {
+  screensaverService(["app.id"]);
+  new power.Screensaver("app.id", () => false).start();
+  tick(0);
+  tick(0);
+  const names = registrations().map((b) => b.parameters["clientName"] as string);
+  assert.equal(names.length, 2);
+  assert.match(names[1]!, /^app\.id\.[a-z0-9]+$/);
+  assert.deepEqual(ask("7"), { clientName: names[1], ack: false, timestamp: "7" });
+  mock.timers.reset();
+});
+
+test("after a restart of the service the app registers again, but not in a hurry", () => {
+  const taken: string[] = [];
+  screensaverService(taken);
+  new power.Screensaver("app.id", () => true).start();
+  tick(0);
+  // The service went away, and with it the registration.
+  taken.length = 0;
+  registrations()[0]!.onservicecallback?.('{"returnValue":false,"errorCode":-1,"errorText":"Service is down"}');
+  tick(2999);
+  assert.equal(registrations().length, 1);
+  tick(1);
+  tick(0);
+  assert.equal(registrations().length, 2);
+  assert.equal(registrations()[1]!.parameters["clientName"], "app.id");
+  assert.equal(ask("3")?.["ack"], true);
+  mock.timers.reset();
+});
+
+test("names that are taken again and again do not lead to a loop", () => {
+  respond = (bridge) => (bridge.uri === REGISTER ? [TAKEN] : []);
+  new power.Screensaver("app.id", () => true).start();
+  tick(0);
+  tick(0);
+  assert.equal(registrations().length, 2);
+  tick(0);
+  assert.equal(registrations().length, 2);
+  tick(3000);
+  assert.equal(registrations().length, 3);
   mock.timers.reset();
 });

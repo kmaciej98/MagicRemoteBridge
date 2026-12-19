@@ -260,15 +260,20 @@ mod tests {
             button: MouseButton::Left,
             pressed: true
         }));
-        // Also proves that it works in the other direction.
-        let event = agent.events.recv_timeout(PATIENCE).unwrap();
-        assert!(matches!(
-            event,
-            Event::AgentReport {
-                agent: 1,
-                report: Report::Idle { .. }
+        // Also proves that it works in the other direction. The screen saver is reported first.
+        loop {
+            match agent.events.recv_timeout(PATIENCE).unwrap() {
+                Event::AgentReport {
+                    agent: 1,
+                    report: Report::Idle { .. },
+                } => break,
+                Event::AgentReport {
+                    agent: 1,
+                    report: Report::ScreenSaver { .. },
+                } => {}
+                _ => panic!("another event"),
             }
-        ));
+        }
     }
 
     fn end_of(agent: &Agent) -> Result<()> {
