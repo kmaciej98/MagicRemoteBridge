@@ -351,6 +351,7 @@ pub fn as_void<T>(value: &T) -> *const c_void {
 mod tests {
     use super::*;
     use crate::win::testing::TempFolder;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
 
     #[test]
     fn all_rights_are_valid() {
@@ -369,13 +370,60 @@ mod tests {
         assert!(SecurityDescriptor::parse("nonsense").is_err());
     }
 
+    /// Makes the user who runs the tests the owner, which is not SYSTEM and not the group of administrators.
+    fn give_to_own_user(path: &Path) {
+        let token = process_token_for_tests();
+        let mut buffer = [0_u64; 64];
+        let size = size_of_val(&buffer) as u32;
+        // SAFETY: The token is valid, the buffer has the given size and the alignment of TOKEN_USER.
+        unsafe {
+            GetTokenInformation(
+                raw(&token),
+                TokenUser,
+                Some(buffer.as_mut_ptr().cast()),
+                size,
+                &mut 0,
+            )
+        }
+        .unwrap();
+        // SAFETY: Windows filled the buffer with a TOKEN_USER, whose SID points into the buffer.
+        let user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read() }
+            .User
+            .Sid;
+        let object = open_itself(path, WRITE_OWNER.0).unwrap();
+        // SAFETY: The handle was opened for this and the SID is valid while the buffer lives.
+        let result = unsafe {
+            SetSecurityInfo(
+                raw(&object),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(user),
+                None,
+                None,
+                None,
+            )
+        };
+        result.ok().unwrap();
+    }
+
+    fn process_token_for_tests() -> OwnedHandle {
+        let mut token = HANDLE::default();
+        // SAFETY: The process handle is always valid, `token` is for the result.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.unwrap();
+        // SAFETY: The handle is new and nobody else has it.
+        unsafe { own(token) }
+    }
+
     #[test]
     fn foreign_folders_are_moved_away() {
-        // Whoever runs the tests is neither SYSTEM nor the group of administrators.
+        // As if an ordinary user had made them. With administrator rights Windows would make the administrators the owner.
         let folder = TempFolder::new();
         let planted = folder.path().join("data");
         fs::create_dir(&planted).unwrap();
         fs::write(planted.join("config.json"), "planted").unwrap();
+        for path in [planted.clone(), planted.join("config.json")] {
+            give_to_own_user(&path);
+        }
         assert!(
             !SecurityDescriptor::of(&open_itself(&planted, READ_CONTROL.0).unwrap())
                 .unwrap()
