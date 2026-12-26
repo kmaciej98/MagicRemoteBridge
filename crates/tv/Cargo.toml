@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 flate2 = "1.1.11"
 mrb-link = { path = "../link" }
-russh = { version = "0.66.2", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "cipher-aes-ctr",
     "hash-sha1",
     "kex-dh",
