@@ -7,7 +7,7 @@ https://spdx.org/licenses/
 
 alloc-stdlib 0.3.0 (BSD-3-Clause), Daniel Reiter Horn <danielrh@dropbox.com>, https://github.com/dropbox/rust-alloc-no-stdlib
 pageant 0.2.5 (Apache-2.0), Eugene <inbox@null.page>, https://github.com/warp-tech/russh
-russh 0.66.2 (Apache-2.0), Pierre-Étienne Meunier <pe@pijul.org>, https://github.com/warp-tech/russh
+russh 0.67.1 (Apache-2.0), Pierre-Étienne Meunier <pe@pijul.org>, https://github.com/warp-tech/russh
 russh-cryptovec 0.66.2 (Apache-2.0), Pierre-Étienne Meunier <pe@pijul.org>, Eugeny <e@ajenti.org, https://github.com/warp-tech/russh
 russh-util 0.66.0 (Apache-2.0), https://github.com/warp-tech/russh
 selectors 0.41.0 (MPL-2.0), The Servo Project Developers, https://github.com/servo/stylo
@@ -5396,7 +5396,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-tokio 1.54.2 (MIT)
+tokio 1.55.0 (MIT)
 ====================================================================================================
 
 MIT License
