@@ -58,11 +58,9 @@ impl Session {
             expected: access.host_key.clone(),
             seen: host_key.clone(),
         };
-        let config = client::Config {
-            preferred: algorithms(),
-            nodelay: true,
-            ..Default::default()
-        };
+        let mut config = client::Config::default();
+        config.preferred = algorithms();
+        config.nodelay = true;
         let login = async {
             let mut handle = client::connect_stream(Arc::new(config), stream, check).await?;
             // The TV knows only the signature with SHA-1. A newer one says that it has something better.

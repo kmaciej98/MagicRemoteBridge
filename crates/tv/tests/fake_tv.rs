@@ -64,17 +64,16 @@ impl FakeTv {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![decode_secret_key(HOST_KEY, None).unwrap()],
-            preferred: Preferred {
-                kex: Cow::Owned(kex.to_vec()),
-                key: Cow::Owned(vec![Algorithm::Rsa { hash: None }]),
-                cipher: Cow::Owned(vec![cipher]),
-                mac: Cow::Owned(vec![mac]),
-                ..Preferred::DEFAULT
-            },
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![decode_secret_key(HOST_KEY, None).unwrap()];
+        config.preferred = Preferred {
+            kex: Cow::Owned(kex.to_vec()),
+            key: Cow::Owned(vec![Algorithm::Rsa { hash: None }]),
+            cipher: Cow::Owned(vec![cipher]),
+            mac: Cow::Owned(vec![mac]),
+            ..Preferred::DEFAULT
+        };
+        let config = Arc::new(config);
         let state = Arc::new(Mutex::new(State::default()));
         let handler_state = state.clone();
         runtime.spawn(async move {
